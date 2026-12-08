@@ -19,12 +19,12 @@ export const ArchitectureAndBuildView: React.FC<Props> = ({
           <div className="rounded-2xl border border-slate-800 bg-[#131822] p-6 space-y-2">
             <div className="text-xs font-mono text-sky-400">01 · CameraX YUV_420_888</div>
             <h3 className="text-base font-semibold text-slate-100">
-              Luma Motion & False-Alarm Filter
+              Adaptive Background &amp; Object Clustering
             </h3>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Extracts subsampled Y-plane luminance at ~3.5 FPS (280 ms throttle), detects uniform
-              whole-frame exposure jumps (clouds / auto-exposure shifts) and rebases without
-              alerting, requires 2 consecutive motion frames, and enforces user cooldown.
+              Extracts rotation-aware Y-plane luminance at ~3.5 FPS, runs selective EMA adaptive
+              background modeling with illumination-bias normalization, 3×3 despeckling, and
+              8-connected blob clustering to isolate the primary moving object without false alarms.
             </p>
           </div>
 

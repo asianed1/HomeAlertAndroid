@@ -182,10 +182,11 @@ export default function App() {
                   Kotlin, Jetpack Compose & CameraX Motion Security
                 </h1>
                 <p className="text-sm text-slate-400 leading-relaxed max-w-2xl">
-                  Interactive emulator running the same Y-plane luma difference algorithm, global
-                  exposure jump suppression, 2-frame debounce, Stealth Blackout OLED overlay, and
-                  3-tier Wi-Fi → Telco Data → Telco SMS failover logic built into the native Android
-                  project ({androidFiles.length} Gradle, Kotlin & JUnit4 files).
+                  Interactive emulator running the same adaptive EMA background engine, illumination
+                  normalization, 3×3 despeckling, connected-component object clustering, Stealth
+                  Blackout OLED overlay, and 3-tier Wi-Fi → Telco Data → Telco SMS failover logic
+                  built into the native Android project ({androidFiles.length} Gradle, Kotlin &amp;
+                  JUnit4 files).
                 </p>
               </div>
 

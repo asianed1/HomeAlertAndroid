@@ -54,11 +54,99 @@ export function resolveZoneWithHysteresis(
   return `${rowName}-${colName}`;
 }
 
+interface BlobStats {
+  pixelCount: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  sumX: number;
+  sumY: number;
+}
+
+function extractConnectedBlobs(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  totalPixels: number,
+  minClusterPixels: number
+): BlobStats[] {
+  const visited = new Uint8Array(totalPixels);
+  const queue = new Int32Array(totalPixels);
+  const blobs: BlobStats[] = [];
+  const is2D = width * height === totalPixels && height > 1;
+
+  for (let start = 0; start < totalPixels; start++) {
+    if (!mask[start] || visited[start]) continue;
+
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    visited[start] = 1;
+
+    let count = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    let sumX = 0;
+    let sumY = 0;
+
+    while (head < tail) {
+      const curr = queue[head++];
+      const cx = curr % width;
+      const cy = Math.floor(curr / width);
+
+      count++;
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy;
+      if (cy > maxY) maxY = cy;
+      sumX += cx;
+      sumY += cy;
+
+      if (is2D) {
+        const yMin = Math.max(0, cy - 1);
+        const yMax = Math.min(height - 1, cy + 1);
+        const xMin = Math.max(0, cx - 1);
+        const xMax = Math.min(width - 1, cx + 1);
+        for (let ny = yMin; ny <= yMax; ny++) {
+          const rowOffset = ny * width;
+          for (let nx = xMin; nx <= xMax; nx++) {
+            const nIdx = rowOffset + nx;
+            if (mask[nIdx] && !visited[nIdx]) {
+              visited[nIdx] = 1;
+              queue[tail++] = nIdx;
+            }
+          }
+        }
+      } else {
+        if (curr > 0 && mask[curr - 1] && !visited[curr - 1]) {
+          visited[curr - 1] = 1;
+          queue[tail++] = curr - 1;
+        }
+        if (curr + 1 < totalPixels && mask[curr + 1] && !visited[curr + 1]) {
+          visited[curr + 1] = 1;
+          queue[tail++] = curr + 1;
+        }
+      }
+    }
+
+    if (count >= minClusterPixels) {
+      blobs.push({ pixelCount: count, minX, minY, maxX, maxY, sumX, sumY });
+    }
+  }
+
+  return blobs;
+}
+
 /**
- * TypeScript mirror of MotionDetector.kt for real-time browser webcam / canvas evaluation.
+ * TypeScript mirror of MotionDetector.kt (4-Stage Adaptive CV Engine)
+ * for real-time browser webcam / canvas evaluation.
  */
 export class WebMotionDetector {
   private prevLuma: Uint8Array | null = null;
+  private backgroundLuma: Float32Array | null = null;
   private lastAnalyzedMs = 0;
   private lastTriggeredMs = -1_000_000;
   private consecutiveFrames = 0;
@@ -75,6 +163,7 @@ export class WebMotionDetector {
 
   reset() {
     this.prevLuma = null;
+    this.backgroundLuma = null;
     this.lastAnalyzedMs = 0;
     this.consecutiveFrames = 0;
     this.activeSequenceOriginLabel = null;
@@ -111,8 +200,14 @@ export class WebMotionDetector {
       curLuma[i] = Math.round(0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2]);
     }
 
-    if (!this.prevLuma || this.prevLuma.length !== pixelCount) {
+    if (
+      !this.prevLuma ||
+      !this.backgroundLuma ||
+      this.prevLuma.length !== pixelCount ||
+      this.backgroundLuma.length !== pixelCount
+    ) {
       this.prevLuma = curLuma;
+      this.backgroundLuma = Float32Array.from(curLuma);
       this.consecutiveFrames = 0;
       this.activeSequenceOriginLabel = null;
       this.lastOriginZoneSeenMs = 0;
@@ -126,39 +221,18 @@ export class WebMotionDetector {
       };
     }
 
-    let changedPixels = 0;
+    // 1. Instantaneous global exposure shift guard
     let positiveShifts = 0;
     let negativeShifts = 0;
     let signedDeltaSum = 0;
-
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
-    let sumX = 0;
-    let sumY = 0;
 
     for (let i = 0; i < pixelCount; i++) {
       const signedDelta = curLuma[i] - this.prevLuma[i];
       signedDeltaSum += signedDelta;
       if (signedDelta > 6) positiveShifts++;
       else if (signedDelta < -6) negativeShifts++;
-      if (Math.abs(signedDelta) >= this.pixelLumaDeltaThreshold) {
-        changedPixels++;
-        const x = i % width;
-        const y = Math.floor(i / width);
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        sumX += x;
-        sumY += y;
-      }
     }
 
-    this.prevLuma = curLuma;
-
-    const changedAreaPercent = (changedPixels / pixelCount) * 100;
     const meanSignedDelta = signedDeltaSum / pixelCount;
     const dominantRatio = Math.max(positiveShifts, negativeShifts) / pixelCount;
 
@@ -166,6 +240,10 @@ export class WebMotionDetector {
       dominantRatio >= this.globalShiftDominanceRatio &&
       Math.abs(meanSignedDelta) >= this.globalShiftMinMeanDelta
     ) {
+      this.prevLuma = curLuma;
+      for (let i = 0; i < pixelCount; i++) {
+        this.backgroundLuma[i] = curLuma[i];
+      }
       this.consecutiveFrames = 0;
       this.activeSequenceOriginLabel = null;
       this.lastOriginZoneSeenMs = 0;
@@ -179,6 +257,103 @@ export class WebMotionDetector {
       };
     }
 
+    // 2. Illumination-normalized difference against Selective EMA Background
+    const bg = this.backgroundLuma;
+    const rawBgDiff = new Float32Array(pixelCount);
+    let quietDeltaSum = 0;
+    let quietCount = 0;
+
+    for (let i = 0; i < pixelCount; i++) {
+      const diff = curLuma[i] - bg[i];
+      rawBgDiff[i] = diff;
+      if (Math.abs(diff) < this.pixelLumaDeltaThreshold) {
+        quietDeltaSum += diff;
+        quietCount++;
+      }
+    }
+
+    const illuminationBias =
+      quietCount >= pixelCount / 2 && quietCount > 0
+        ? Math.max(-15, Math.min(15, quietDeltaSum / quietCount))
+        : 0;
+
+    const rawMask = new Uint8Array(pixelCount);
+    for (let i = 0; i < pixelCount; i++) {
+      if (Math.abs(rawBgDiff[i] - illuminationBias) >= this.pixelLumaDeltaThreshold) {
+        rawMask[i] = 1;
+      }
+    }
+
+    // 3. Spatial 3x3 morphological despeckling
+    const cleanMask = new Uint8Array(pixelCount);
+    if (width >= 3 && height >= 3 && width * height === pixelCount) {
+      for (let y = 0; y < height; y++) {
+        const yMin = Math.max(0, y - 1);
+        const yMax = Math.min(height - 1, y + 1);
+        for (let x = 0; x < width; x++) {
+          const idx = y * width + x;
+          if (!rawMask[idx]) continue;
+          const xMin = Math.max(0, x - 1);
+          const xMax = Math.min(width - 1, x + 1);
+          let neighbors = 0;
+          for (let ny = yMin; ny <= yMax; ny++) {
+            const rowOffset = ny * width;
+            for (let nx = xMin; nx <= xMax; nx++) {
+              const nIdx = rowOffset + nx;
+              if (nIdx !== idx && rawMask[nIdx]) neighbors++;
+            }
+          }
+          if (neighbors >= 2) cleanMask[idx] = 1;
+        }
+      }
+    } else {
+      for (let i = 0; i < pixelCount; i++) {
+        if (!rawMask[i]) continue;
+        if ((i > 0 && rawMask[i - 1]) || (i + 1 < pixelCount && rawMask[i + 1])) {
+          cleanMask[i] = 1;
+        }
+      }
+    }
+
+    // 4. Connected-component object clustering + proximity merging
+    const minClusterPixels = Math.max(3, Math.floor(pixelCount * 0.003));
+    const clusters = extractConnectedBlobs(cleanMask, width, height, pixelCount, minClusterPixels);
+
+    let objectPixelCount = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    let sumX = 0;
+    let sumY = 0;
+
+    if (clusters.length > 0) {
+      let primary = clusters[0];
+      for (const blob of clusters) {
+        if (blob.pixelCount > primary.pixelCount) primary = blob;
+      }
+      const marginX = Math.max(2, Math.floor(width * 0.12));
+      const marginY = Math.max(1, Math.floor(height * 0.12));
+
+      for (const blob of clusters) {
+        const nearPrimary =
+          blob === primary ||
+          (blob.maxX >= primary.minX - marginX &&
+            blob.minX <= primary.maxX + marginX &&
+            blob.maxY >= primary.minY - marginY &&
+            blob.minY <= primary.maxY + marginY);
+        if (nearPrimary) {
+          objectPixelCount += blob.pixelCount;
+          if (blob.minX < minX) minX = blob.minX;
+          if (blob.maxX > maxX) maxX = blob.maxX;
+          if (blob.minY < minY) minY = blob.minY;
+          if (blob.maxY > maxY) maxY = blob.maxY;
+          sumX += blob.sumX;
+          sumY += blob.sumY;
+        }
+      }
+    }
+
     if (
       this.activeSequenceOriginLabel &&
       nowMs - this.lastOriginZoneSeenMs > this.originMemoryWindowMs
@@ -188,9 +363,9 @@ export class WebMotionDetector {
     }
 
     let boundingBox: MotionBoundingBox | null = null;
-    if (changedPixels > 0 && maxX >= minX && maxY >= minY) {
-      const centroidX = Math.max(0, Math.min(1, sumX / changedPixels / Math.max(1, width)));
-      const centroidY = Math.max(0, Math.min(1, sumY / changedPixels / Math.max(1, height)));
+    if (objectPixelCount > 0 && maxX >= minX && maxY >= minY) {
+      const centroidX = Math.max(0, Math.min(1, sumX / objectPixelCount / Math.max(1, width)));
+      const centroidY = Math.max(0, Math.min(1, sumY / objectPixelCount / Math.max(1, height)));
       const resolvedZone = resolveZoneWithHysteresis(
         centroidX,
         centroidY,
@@ -218,16 +393,33 @@ export class WebMotionDetector {
       };
     }
 
+    const changedAreaPercent = (objectPixelCount / pixelCount) * 100;
+
     const cooldownMs = cooldownSeconds * 1000;
     const elapsed = nowMs - this.lastTriggeredMs;
     const cooldownRemainingSeconds =
       elapsed < cooldownMs ? Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000)) : 0;
 
+    // 5. Selective Adaptive Background update
+    this.prevLuma = curLuma;
+    const isSignificantMotion = changedAreaPercent >= sensitivityPercent && boundingBox !== null;
+    for (let i = 0; i < pixelCount; i++) {
+      const alpha =
+        cooldownRemainingSeconds > 0
+          ? 0.35
+          : !rawMask[i]
+            ? 0.08
+            : !isSignificantMotion
+              ? 0.06
+              : 0.015;
+      bg[i] = bg[i] + alpha * (curLuma[i] - bg[i]);
+    }
+
     if (cooldownRemainingSeconds > 0) {
       this.consecutiveFrames = 0;
       this.activeSequenceOriginLabel = null;
       this.lastOriginZoneSeenMs = 0;
-    } else if (changedAreaPercent >= sensitivityPercent && boundingBox) {
+    } else if (isSignificantMotion && boundingBox) {
       const hadPriorZoneInWindow = this.activeSequenceOriginLabel !== null;
       if (!boundingBox.inGuardband) {
         if (!hadPriorZoneInWindow) {

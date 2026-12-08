@@ -147,10 +147,10 @@ class MotionDetectorTest {
         // Top-Left zone (x in 1..6, y in 1..10 -> cx ~ 0.12, cy ~ 0.27)
         val topLeftA = frameWith2DBox(w, h, 50, 1..6, 1..10, 170)
         val topLeftB = frameWith2DBox(w, h, 50, 3..8, 1..10, 170)
-        // Two consecutive frames shifting inside the Left|Center guardband (cx = 10.5/30 = 0.35 in 0.303..0.363)
+        // Two consecutive frames hovering inside the Left|Center guardband (cx in 0.303..0.363)
         val guardbandA = frameWith2DBox(w, h, 50, 8..12, 0..12, 170)
-        val guardbandB = frameWith2DBox(w, h, 50, 9..13, 0..12, 170)
-        // Cleanly past second parallel border line into Top-Center (cx ~ 0.44, cy ~ 0.27)
+        val guardbandB = frameWith2DBox(w, h, 50, 7..12, 0..12, 170)
+        // Cleanly past second parallel border line into Top-Center (cx = 0.55, cy = 0.225)
         val topCenter = frameWith2DBox(w, h, 50, 14..19, 1..8, 170)
 
         detector.analyzeFrame(bg, 1_000L, config, w, h)
@@ -191,7 +191,7 @@ class MotionDetectorTest {
         val w = 30
         val h = 20
         val bg = solidFrame(w * h, 50)
-        // Top-Left (24px -> cy = 0.175); Bottom-Left (48px -> combined diff cy = 0.575 > 0.53 guardband)
+        // Top-Left (24px -> cy = 0.175); Bottom-Left (48px -> cy = 0.775 > 0.53 guardband)
         val topLeft = frameWith2DBox(w, h, 50, 2..7, 2..5, 170)
         val topLeftShifted = frameWith2DBox(w, h, 50, 2..7, 3..6, 170)
         val bottomLeft = frameWith2DBox(w, h, 50, 2..9, 13..18, 170)
@@ -213,5 +213,83 @@ class MotionDetectorTest {
         assertTrue(rCross is MotionDetector.AnalysisResult.Triggered)
         assertEquals("Bottom-Left", (rCross as MotionDetector.AnalysisResult.Triggered).boundingBox?.zoneLabel)
         assertEquals("Top-Left", rCross.boundingBox?.crossedFromLabel)
+    }
+
+    @Test
+    fun despecklingAndConnectedComponentsIsolatePrimaryObject() {
+        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 4f, pixelLumaDeltaThreshold = 25, cooldownSeconds = 10)
+        val w = 30
+        val h = 20
+        val bg = solidFrame(w * h, 50)
+
+        // Intruder block in Top-Left (4..9, 2..9 = 48px -> right edge 10/30 = 0.333)
+        val frame = frameWith2DBox(w, h, 50, 4..9, 2..9, 170)
+        // Plus isolated single-pixel sensor noise & a distant minor flicker in Bottom-Right
+        frame[18 * w + 28] = 200.toByte()
+        frame[17 * w + 26] = 200.toByte()
+        frame[19 * w + 25] = 200.toByte()
+        frame[18 * w + 27] = 200.toByte() // small disconnected cluster in far corner (2x2? wait no, diagonal/small)
+        frame[19 * w + 28] = 200.toByte()
+        frame[19 * w + 27] = 200.toByte()
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val res = detector.analyzeFrame(frame, 1_300L, config, w, h, previewOnly = true)
+        assertTrue(res is MotionDetector.AnalysisResult.Idle)
+        val box = (res as MotionDetector.AnalysisResult.Idle).boundingBox!!
+        assertEquals("Top-Left", box.zoneLabel)
+        // Bounding box must stay tight around the primary object (<= 0.35), NOT span to x=29!
+        assertTrue(box.right <= 0.35f)
+        assertTrue(box.bottom <= 0.52f)
+    }
+
+    @Test
+    fun slowOrPausedIntruderPersistsInAdaptiveBackgroundModel() {
+        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 5f, pixelLumaDeltaThreshold = 25, cooldownSeconds = 20)
+        val w = 30
+        val h = 20
+        val bg = solidFrame(w * h, 50)
+        // Intruder enters and pauses in exact same pixels across consecutive frames
+        val pausedPerson = frameWith2DBox(w, h, 50, 20..25, 4..11, 170)
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val f1 = detector.analyzeFrame(pausedPerson, 1_300L, config, w, h)
+        assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
+        // Second identical frame of slow/paused person still triggers instead of vanishing!
+        val f2 = detector.analyzeFrame(pausedPerson, 1_600L, config, w, h)
+        assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
+    }
+
+    @Test
+    fun gradualIlluminationDriftIsCompensatedWhileIsolatingObject() {
+        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 4f, pixelLumaDeltaThreshold = 25, cooldownSeconds = 10)
+        val w = 30
+        val h = 20
+        val bg = solidFrame(w * h, 60)
+        // Entire room drifts +12 luma (60 -> 72), AND an intruder (165) stands at Top-Right (20..25, 2..7)
+        val shiftedWithPerson = frameWith2DBox(w, h, 72, 20..25, 2..7, 165)
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val res = detector.analyzeFrame(shiftedWithPerson, 1_300L, config, w, h, previewOnly = true)
+        assertTrue(res is MotionDetector.AnalysisResult.Idle)
+        val box = (res as MotionDetector.AnalysisResult.Idle).boundingBox!!
+        assertEquals("Top-Right", box.zoneLabel)
+        assertTrue(box.left >= 0.60f)
+    }
+
+    @Test
+    fun rotatesSubsampledLumaToMatchPortraitOrientation() {
+        // Landscape 4x2 where top-left (0,0) = 99
+        val raw = byteArrayOf(
+            99, 1, 2, 3,
+            4, 5, 6, 7
+        )
+        val rot90 = MotionDetector.rotateSubsampledLuma(raw, srcWidth = 4, srcHeight = 2, rotationDegrees = 90)
+        assertEquals(2, rot90.width)
+        assertEquals(4, rot90.height)
+        // Rotating 90 deg CW places raw(0,0) at portrait top-right (x=1, y=0)
+        assertEquals(99, rot90.bytes[0 * 2 + 1].toInt() and 0xFF)
     }
 }

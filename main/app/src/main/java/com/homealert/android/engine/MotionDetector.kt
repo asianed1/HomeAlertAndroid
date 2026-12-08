@@ -6,13 +6,12 @@ import com.homealert.android.data.model.ZoneLayout
 import kotlin.math.abs
 
 /**
- * Pure Y-plane luma motion detection engine with:
- * - Frame throttling (~3-4 FPS, default 280ms interval)
- * - Global whole-frame exposure jump filtering (clouds, auto-exposure shifts)
- * - 2-frame consecutive motion debounce
- * - Selectable 4-Zone (2x2) or 6-Zone (3x2) spatial bounding box with dual-line hysteresis guardbands
- * - Setup/calibration preview mode (live bounding box without firing triggers)
- * - Configurable cooldown timer between verified triggers
+ * Adaptive 4-Stage Y-Plane Computer Vision Motion & Object Detection Engine:
+ * 1. Portrait Rotation-Aware Subsampling (~3.5 FPS, applies ImageInfo.rotationDegrees)
+ * 2. Selective Running-Average (EMA) Background Model + Illumination-Bias Normalization + Global Exposure Jump Guard
+ * 3. 3x3 Morphological Despeckling (spatial neighbor consensus erases isolated grain/insects)
+ * 4. 8-Connected Component Object Clustering + Proximity Merging (locks tight green box onto primary moving object)
+ *    paired with 2-frame debounce, 4/6-Zone dual-line hysteresis guardbands, and configurable cooldown.
  */
 class MotionDetector(
     private val minFrameIntervalMs: Long = 280L, // ~3.5 FPS
@@ -33,6 +32,16 @@ class MotionDetector(
         val bytes: ByteArray,
         val width: Int,
         val height: Int
+    )
+
+    private data class BlobStats(
+        val pixelCount: Int,
+        val minX: Int,
+        val minY: Int,
+        val maxX: Int,
+        val maxY: Int,
+        val sumX: Long,
+        val sumY: Long
     )
 
     sealed class AnalysisResult {
@@ -58,6 +67,7 @@ class MotionDetector(
     }
 
     private var previousLuma: ByteArray? = null
+    private var backgroundLuma: FloatArray? = null
     private var lastAnalyzedTimestampMs: Long = 0L
     private var lastTriggerTimestampMs: Long = Long.MIN_VALUE / 2
     private var consecutiveMotionCount: Int = 0
@@ -68,6 +78,7 @@ class MotionDetector(
 
     fun reset() {
         previousLuma = null
+        backgroundLuma = null
         lastAnalyzedTimestampMs = 0L
         consecutiveMotionCount = 0
         activeSequenceOriginLabel = null
@@ -87,68 +98,48 @@ class MotionDetector(
         }
         lastAnalyzedTimestampMs = timestampMs
 
+        val totalPixels = lumaSamples.size
         val prev = previousLuma
-        if (prev == null || prev.size != lumaSamples.size) {
+        val bg = backgroundLuma
+        if (prev == null || bg == null || prev.size != totalPixels || bg.size != totalPixels) {
             previousLuma = lumaSamples.copyOf()
+            backgroundLuma = FloatArray(totalPixels) { idx -> (lumaSamples[idx].toInt() and 0xFF).toFloat() }
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
             return AnalysisResult.BaselineCaptured
         }
 
-        val totalPixels = lumaSamples.size
         if (totalPixels == 0 || width <= 0 || height <= 0) {
             return AnalysisResult.Idle(0f, 0, 0, null)
         }
 
-        var changedPixels = 0
+        // 1. Instantaneous whole-frame auto-exposure / lightning / light-switch check
         var positiveShifts = 0
         var negativeShifts = 0
         var signedDeltaSum = 0L
 
-        var minX = width
-        var minY = height
-        var maxX = -1
-        var maxY = -1
-        var sumX = 0L
-        var sumY = 0L
-
-        val deltaThreshold = config.pixelLumaDeltaThreshold
         for (i in 0 until totalPixels) {
             val cur = lumaSamples[i].toInt() and 0xFF
             val old = prev[i].toInt() and 0xFF
             val signedDelta = cur - old
-            val absDelta = abs(signedDelta)
-
             signedDeltaSum += signedDelta
             if (signedDelta > 6) positiveShifts++
             else if (signedDelta < -6) negativeShifts++
-
-            if (absDelta >= deltaThreshold) {
-                changedPixels++
-                val x = i % width
-                val y = i / width
-                if (x < minX) minX = x
-                if (x > maxX) maxX = x
-                if (y < minY) minY = y
-                if (y > maxY) maxY = y
-                sumX += x
-                sumY += y
-            }
         }
 
-        previousLuma = lumaSamples.copyOf()
-
-        val changedPercent = (changedPixels.toFloat() / totalPixels.toFloat()) * 100f
         val meanSignedDelta = signedDeltaSum.toFloat() / totalPixels.toFloat()
         val dominantRatio = maxOf(positiveShifts, negativeShifts).toFloat() / totalPixels.toFloat()
 
-        // Filter sudden whole-frame auto-exposure / cloud-passing illumination shifts
         val isGlobalExposureJump =
             dominantRatio >= globalShiftDominanceRatio &&
                 abs(meanSignedDelta) >= globalShiftMinMeanDelta
 
         if (isGlobalExposureJump) {
+            previousLuma = lumaSamples.copyOf()
+            for (i in 0 until totalPixels) {
+                bg[i] = (lumaSamples[i].toInt() and 0xFF).toFloat()
+            }
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
@@ -158,6 +149,110 @@ class MotionDetector(
             )
         }
 
+        // 2. Illumination-Normalized Difference against Adaptive Running Background Model
+        val deltaThreshold = config.pixelLumaDeltaThreshold.toFloat()
+        val rawBgDiff = FloatArray(totalPixels)
+        var quietDeltaSum = 0.0
+        var quietCount = 0
+
+        for (i in 0 until totalPixels) {
+            val cur = (lumaSamples[i].toInt() and 0xFF).toFloat()
+            val diff = cur - bg[i]
+            rawBgDiff[i] = diff
+            if (abs(diff) < deltaThreshold) {
+                quietDeltaSum += diff
+                quietCount++
+            }
+        }
+
+        // Compensate for gradual sunlight / auto-exposure drift when >= 50% of scene is calm background
+        val illuminationBias = if (quietCount >= totalPixels / 2 && quietCount > 0) {
+            (quietDeltaSum / quietCount.toDouble()).toFloat().coerceIn(-15f, 15f)
+        } else {
+            0f
+        }
+
+        val rawMask = BooleanArray(totalPixels)
+        for (i in 0 until totalPixels) {
+            if (abs(rawBgDiff[i] - illuminationBias) >= deltaThreshold) {
+                rawMask[i] = true
+            }
+        }
+
+        // 3. Spatial Morphological Despeckling (3x3 neighbor consensus in 2D, 1D neighbor check for 1D slices)
+        val cleanMask = BooleanArray(totalPixels)
+        if (width >= 3 && height >= 3 && width * height == totalPixels) {
+            for (y in 0 until height) {
+                val yMin = (y - 1).coerceAtLeast(0)
+                val yMax = (y + 1).coerceAtMost(height - 1)
+                for (x in 0 until width) {
+                    val idx = y * width + x
+                    if (!rawMask[idx]) continue
+                    val xMin = (x - 1).coerceAtLeast(0)
+                    val xMax = (x + 1).coerceAtMost(width - 1)
+                    var neighbors = 0
+                    for (ny in yMin..yMax) {
+                        val rowOffset = ny * width
+                        for (nx in xMin..xMax) {
+                            val nIdx = rowOffset + nx
+                            if (nIdx != idx && rawMask[nIdx]) {
+                                neighbors++
+                            }
+                        }
+                    }
+                    if (neighbors >= 2) {
+                        cleanMask[idx] = true
+                    }
+                }
+            }
+        } else {
+            for (i in 0 until totalPixels) {
+                if (!rawMask[i]) continue
+                val hasLeft = i > 0 && rawMask[i - 1]
+                val hasRight = i + 1 < totalPixels && rawMask[i + 1]
+                if (hasLeft || hasRight) {
+                    cleanMask[i] = true
+                }
+            }
+        }
+
+        // 4. Connected-Component Clustering (8-connected BFS) to isolate the primary moving object
+        val minClusterPixels = (totalPixels * 0.003f).toInt().coerceAtLeast(3)
+        val clusters = extractConnectedBlobs(cleanMask, width, height, totalPixels, minClusterPixels)
+
+        var objectPixelCount = 0
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        var sumX = 0L
+        var sumY = 0L
+
+        if (clusters.isNotEmpty()) {
+            val primary = clusters.maxByOrNull { it.pixelCount }!!
+            val marginX = (width * 0.12f).toInt().coerceAtLeast(2)
+            val marginY = (height * 0.12f).toInt().coerceAtLeast(1)
+
+            for (blob in clusters) {
+                val overlapsOrNear =
+                    blob === primary || (
+                        blob.maxX >= primary.minX - marginX &&
+                            blob.minX <= primary.maxX + marginX &&
+                            blob.maxY >= primary.minY - marginY &&
+                            blob.minY <= primary.maxY + marginY
+                        )
+                if (overlapsOrNear) {
+                    objectPixelCount += blob.pixelCount
+                    if (blob.minX < minX) minX = blob.minX
+                    if (blob.maxX > maxX) maxX = blob.maxX
+                    if (blob.minY < minY) minY = blob.minY
+                    if (blob.maxY > maxY) maxY = blob.maxY
+                    sumX += blob.sumX
+                    sumY += blob.sumY
+                }
+            }
+        }
+
         if (activeSequenceOriginLabel != null &&
             (timestampMs - lastOriginZoneSeenMs) > originMemoryWindowMs
         ) {
@@ -165,10 +260,10 @@ class MotionDetector(
             lastOriginZoneSeenMs = 0L
         }
 
-        val boundingBox = if (changedPixels > 0 && maxX >= minX && maxY >= minY) {
-            val cx = ((sumX.toFloat() / changedPixels.toFloat()) / width.toFloat().coerceAtLeast(1f))
+        val boundingBox = if (objectPixelCount > 0 && maxX >= minX && maxY >= minY) {
+            val cx = ((sumX.toFloat() / objectPixelCount.toFloat()) / width.toFloat().coerceAtLeast(1f))
                 .coerceIn(0f, 1f)
-            val cy = ((sumY.toFloat() / changedPixels.toFloat()) / height.toFloat().coerceAtLeast(1f))
+            val cy = ((sumY.toFloat() / objectPixelCount.toFloat()) / height.toFloat().coerceAtLeast(1f))
                 .coerceIn(0f, 1f)
 
             val resolvedZone = resolveZoneWithHysteresis(cx, cy, config.zoneLayout, halfGuardband)
@@ -195,6 +290,8 @@ class MotionDetector(
             null
         }
 
+        val changedPercent = (objectPixelCount.toFloat() / totalPixels.toFloat()) * 100f
+
         val cooldownMs = config.cooldownSeconds * 1000L
         val elapsedSinceTrigger = timestampMs - lastTriggerTimestampMs
         val cooldownRemaining = if (elapsedSinceTrigger < cooldownMs) {
@@ -203,11 +300,25 @@ class MotionDetector(
             0
         }
 
+        // 5. Selective Adaptive Background Model Update + Frame History Update
+        previousLuma = lumaSamples.copyOf()
+        val isSignificantMotion = changedPercent >= config.sensitivityAreaPercent && boundingBox != null
+        for (i in 0 until totalPixels) {
+            val cur = (lumaSamples[i].toInt() and 0xFF).toFloat()
+            val alpha = when {
+                cooldownRemaining > 0 -> 0.35f
+                !rawMask[i] -> 0.08f
+                !isSignificantMotion -> 0.06f
+                else -> 0.015f // Hold slow movers / brief pauses against background
+            }
+            bg[i] = bg[i] + alpha * (cur - bg[i])
+        }
+
         if (cooldownRemaining > 0) {
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
-        } else if (changedPercent >= config.sensitivityAreaPercent && boundingBox != null) {
+        } else if (isSignificantMotion && boundingBox != null) {
             val hadPriorZoneInWindow = activeSequenceOriginLabel != null
             if (!boundingBox.inGuardband) {
                 if (!hadPriorZoneInWindow) {
@@ -251,6 +362,91 @@ class MotionDetector(
         )
     }
 
+    private fun extractConnectedBlobs(
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        totalPixels: Int,
+        minClusterPixels: Int
+    ): List<BlobStats> {
+        val visited = BooleanArray(totalPixels)
+        val queue = IntArray(totalPixels)
+        val blobs = mutableListOf<BlobStats>()
+        val is2D = width * height == totalPixels && height > 1
+
+        for (start in 0 until totalPixels) {
+            if (!mask[start] || visited[start]) continue
+
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            visited[start] = true
+
+            var count = 0
+            var minX = width
+            var minY = height
+            var maxX = -1
+            var maxY = -1
+            var sumX = 0L
+            var sumY = 0L
+
+            while (head < tail) {
+                val curr = queue[head++]
+                val cx = curr % width
+                val cy = curr / width
+
+                count++
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                sumX += cx
+                sumY += cy
+
+                if (is2D) {
+                    val yMin = (cy - 1).coerceAtLeast(0)
+                    val yMax = (cy + 1).coerceAtMost(height - 1)
+                    val xMin = (cx - 1).coerceAtLeast(0)
+                    val xMax = (cx + 1).coerceAtMost(width - 1)
+                    for (ny in yMin..yMax) {
+                        val rowOffset = ny * width
+                        for (nx in xMin..xMax) {
+                            val nIdx = rowOffset + nx
+                            if (mask[nIdx] && !visited[nIdx]) {
+                                visited[nIdx] = true
+                                queue[tail++] = nIdx
+                            }
+                        }
+                    }
+                } else {
+                    if (curr > 0 && mask[curr - 1] && !visited[curr - 1]) {
+                        visited[curr - 1] = true
+                        queue[tail++] = curr - 1
+                    }
+                    if (curr + 1 < totalPixels && mask[curr + 1] && !visited[curr + 1]) {
+                        visited[curr + 1] = true
+                        queue[tail++] = curr + 1
+                    }
+                }
+            }
+
+            if (count >= minClusterPixels) {
+                blobs.add(
+                    BlobStats(
+                        pixelCount = count,
+                        minX = minX,
+                        minY = minY,
+                        maxX = maxX,
+                        maxY = maxY,
+                        sumX = sumX,
+                        sumY = sumY
+                    )
+                )
+            }
+        }
+        return blobs
+    }
+
     companion object {
         /**
          * Resolves a centroid (cx, cy in 0..1) into a 4-Zone (2x2) or 6-Zone (3x2) label,
@@ -289,6 +485,38 @@ class MotionDetector(
             return "$rowName-$colName"
         }
 
+        fun rotateSubsampledLuma(
+            rawBytes: ByteArray,
+            srcWidth: Int,
+            srcHeight: Int,
+            rotationDegrees: Int
+        ): SubsampledLumaFrame {
+            val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+            if (normalizedRot == 0 || srcWidth <= 0 || srcHeight <= 0 || rawBytes.size != srcWidth * srcHeight) {
+                return SubsampledLumaFrame(rawBytes, srcWidth, srcHeight)
+            }
+
+            val (outWidth, outHeight) = when (normalizedRot) {
+                90, 270 -> srcHeight to srcWidth
+                else -> srcWidth to srcHeight
+            }
+            val rotated = ByteArray(rawBytes.size)
+            for (sy in 0 until srcHeight) {
+                val srcRow = sy * srcWidth
+                for (sx in 0 until srcWidth) {
+                    val value = rawBytes[srcRow + sx]
+                    val (dx, dy) = when (normalizedRot) {
+                        90 -> (srcHeight - 1 - sy) to sx
+                        180 -> (srcWidth - 1 - sx) to (srcHeight - 1 - sy)
+                        270 -> sy to (srcWidth - 1 - sx)
+                        else -> sx to sy
+                    }
+                    rotated[dy * outWidth + dx] = value
+                }
+            }
+            return SubsampledLumaFrame(rotated, outWidth, outHeight)
+        }
+
         fun extractSubsampledLuma(image: ImageProxy, sampleStep: Int = 4): SubsampledLumaFrame {
             val yPlane = image.planes[0]
             val buffer = yPlane.buffer
@@ -299,7 +527,7 @@ class MotionDetector(
 
             val sampledCols = (width + sampleStep - 1) / sampleStep
             val sampledRows = (height + sampleStep - 1) / sampleStep
-            val output = ByteArray(sampledCols * sampledRows)
+            val rawOutput = ByteArray(sampledCols * sampledRows)
 
             buffer.rewind()
             var outIdx = 0
@@ -307,12 +535,17 @@ class MotionDetector(
                 val rowBase = y * rowStride
                 for (x in 0 until width step sampleStep) {
                     val index = rowBase + x * pixelStride
-                    if (index < buffer.limit() && outIdx < output.size) {
-                        output[outIdx++] = buffer.get(index)
+                    if (index < buffer.limit() && outIdx < rawOutput.size) {
+                        rawOutput[outIdx++] = buffer.get(index)
                     }
                 }
             }
-            return SubsampledLumaFrame(output, sampledCols, sampledRows)
+            return rotateSubsampledLuma(
+                rawBytes = rawOutput,
+                srcWidth = sampledCols,
+                srcHeight = sampledRows,
+                rotationDegrees = image.imageInfo.rotationDegrees
+            )
         }
     }
 }
