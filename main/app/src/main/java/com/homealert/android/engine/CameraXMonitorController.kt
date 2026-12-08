@@ -17,7 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.homealert.android.data.model.AppSettings
 import com.homealert.android.data.model.MotionTelemetry
-import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,6 +29,7 @@ class CameraXMonitorController(
     private val onError: (String) -> Unit
 ) {
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val motionDetector = MotionDetector()
     private val captureInFlight = AtomicBoolean(false)
     private val shutterSound = MediaActionSound().apply {
@@ -195,12 +196,15 @@ class CameraXMonitorController(
     private fun computeFps(nowMs: Long): Float {
         val prev = lastFrameTickMs
         lastFrameTickMs = nowMs
-        if (prev == 0L || nowMs <= prev) return 3.5f
+        if (prev == 0L || nowMs <= prev) return 5.0f
         return (1000f / (nowMs - prev).toFloat()).coerceIn(0.5f, 10f)
     }
 
     private fun captureFullResolutionSnapshot(motionPercent: Float) {
-        val capture = imageCapture ?: return
+        val capture = imageCapture ?: run {
+            onError("Camera capture not initialized yet.")
+            return
+        }
         if (!captureInFlight.compareAndSet(false, true)) return
 
         val settings = currentSettings
@@ -214,20 +218,32 @@ class CameraXMonitorController(
             runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
         }
 
-        val outputStream = ByteArrayOutputStream()
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(outputStream).build()
+        val tempFile = runCatching {
+            File.createTempFile("homealert_cap_", ".jpg", context.cacheDir)
+        }.getOrElse { exc ->
+            captureInFlight.set(false)
+            onError("Temp capture file failed: ${exc.message}")
+            return
+        }
+
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(tempFile).build()
 
         capture.takePicture(
             outputOptions,
-            analysisExecutor,
+            captureExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     try {
-                        val bytes = outputStream.toByteArray()
+                        val bytes = if (tempFile.exists()) tempFile.readBytes() else ByteArray(0)
                         if (bytes.isNotEmpty()) {
                             onMotionTriggered(bytes, motionPercent)
+                        } else {
+                            onError("Captured snapshot was empty.")
                         }
+                    } catch (exc: Exception) {
+                        onError("Capture read error: ${exc.message}")
                     } finally {
+                        runCatching { tempFile.delete() }
                         // Rebase reference frame after flash illumination settles
                         motionDetector.reset()
                         captureInFlight.set(false)
@@ -235,6 +251,7 @@ class CameraXMonitorController(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    runCatching { tempFile.delete() }
                     motionDetector.reset()
                     captureInFlight.set(false)
                     onError("Snapshot capture failed: ${exception.message}")
@@ -248,5 +265,6 @@ class CameraXMonitorController(
         cameraProvider?.unbindAll()
         runCatching { shutterSound.release() }
         analysisExecutor.shutdownNow()
+        captureExecutor.shutdownNow()
     }
 }

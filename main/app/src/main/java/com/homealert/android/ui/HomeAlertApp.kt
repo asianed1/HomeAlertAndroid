@@ -24,8 +24,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import com.homealert.android.data.model.MonitoringState
 import com.homealert.android.ui.screens.GalleryScreen
 import com.homealert.android.ui.screens.MonitorScreen
@@ -82,7 +84,6 @@ fun HomeAlertApp(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = ObsidianCanvas,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 CenterAlignedTopAppBar(
                     title = { Text("HomeAlert") },
@@ -159,5 +160,12 @@ fun HomeAlertApp(
                 onUnlock = { viewModel.toggleStealthMode(false) }
             )
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp)
+        )
     }
 }

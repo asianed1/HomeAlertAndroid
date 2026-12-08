@@ -294,4 +294,43 @@ class MotionDetectorTest {
         // Rotating 90 deg CW places raw(0,0) at portrait top-right (x=1, y=0)
         assertEquals(99, rot90.bytes[0 * 2 + 1].toInt() and 0xFF)
     }
+
+    @Test
+    fun closeObjectWithAutoExposureShiftIsNotSuppressed() {
+        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 5f, pixelLumaDeltaThreshold = 20, cooldownSeconds = 20)
+        val w = 30
+        val h = 20
+        val daylightBg = solidFrame(w * h, 120)
+        // Hand passes close in front of lens (luma 40) while camera auto-exposure drops scene 120 -> 104 (-16 global shift)
+        val handWithAe1 = frameWith2DBox(w, h, 104, 10..17, 4..13, 40)
+        val handWithAe2 = frameWith2DBox(w, h, 104, 11..18, 4..13, 40)
+
+        detector.analyzeFrame(daylightBg, 1_000L, config, w, h)
+        val f1 = detector.analyzeFrame(handWithAe1, 1_250L, config, w, h)
+        assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
+
+        val f2 = detector.analyzeFrame(handWithAe2, 1_500L, config, w, h)
+        assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
+    }
+
+    @Test
+    fun largeCloseHandCoveringHalfScreenWithExposureDropStillTriggers() {
+        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 5f, pixelLumaDeltaThreshold = 20, cooldownSeconds = 20)
+        val w = 30
+        val h = 20
+        val daylightBg = solidFrame(w * h, 120)
+        // Large close hand covers ~50% of screen (-32 luma -> 88) while AE drops background -12 luma (-> 108)
+        // Previously this tripped GlobalExposureSuppressed even though the hand is clearly moving across the lens!
+        val largeHand1 = frameWith2DBox(w, h, 108, 0..14, 0..19, 88)
+        val largeHand2 = frameWith2DBox(w, h, 108, 3..17, 0..19, 88)
+
+        detector.analyzeFrame(daylightBg, 1_000L, config, w, h)
+        val f1 = detector.analyzeFrame(largeHand1, 1_250L, config, w, h)
+        assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
+
+        val f2 = detector.analyzeFrame(largeHand2, 1_500L, config, w, h)
+        assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
+    }
 }

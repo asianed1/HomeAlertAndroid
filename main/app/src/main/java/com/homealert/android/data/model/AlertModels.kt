@@ -36,7 +36,7 @@ enum class MonitoringState {
 data class AppSettings(
     val cameraLabel: String = "Front Hallway",
     val sensitivityPercent: Float = 5.0f,
-    val lumaDeltaThreshold: Int = 26,
+    val lumaDeltaThreshold: Int = 20,
     val cooldownSeconds: Int = 20,
     val exitDelayEnabled: Boolean = true,
     val exitDelaySeconds: Int = 15,

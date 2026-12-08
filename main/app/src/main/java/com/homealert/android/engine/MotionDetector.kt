@@ -14,15 +14,15 @@ import kotlin.math.abs
  *    paired with 2-frame debounce, 4/6-Zone dual-line hysteresis guardbands, and configurable cooldown.
  */
 class MotionDetector(
-    private val minFrameIntervalMs: Long = 280L, // ~3.5 FPS
+    private val minFrameIntervalMs: Long = 200L, // ~5 FPS catches quick crossings & hand waves cleanly
     private val requiredConsecutiveFrames: Int = 2,
-    private val globalShiftDominanceRatio: Float = 0.65f,
-    private val globalShiftMinMeanDelta: Float = 10.0f,
+    private val globalShiftDominanceRatio: Float = 0.88f,
+    private val globalShiftMinMeanDelta: Float = 15.0f,
     private val halfGuardband: Float = 0.03f // ~6% wide dual-line border guardband
 ) {
     data class Config(
         val sensitivityAreaPercent: Float = 5.0f,
-        val pixelLumaDeltaThreshold: Int = 26,
+        val pixelLumaDeltaThreshold: Int = 20,
         val cooldownSeconds: Int = 20,
         val requireRegionCrossing: Boolean = false,
         val zoneLayout: ZoneLayout = ZoneLayout.FOUR_ZONES
@@ -114,7 +114,7 @@ class MotionDetector(
             return AnalysisResult.Idle(0f, 0, 0, null)
         }
 
-        // 1. Instantaneous whole-frame auto-exposure / lightning / light-switch check
+        // 1. Instantaneous whole-frame light-switch / flash check (requires >= 88% uniform shift)
         var positiveShifts = 0
         var negativeShifts = 0
         var signedDeltaSum = 0L
@@ -130,27 +130,57 @@ class MotionDetector(
 
         val meanSignedDelta = signedDeltaSum.toFloat() / totalPixels.toFloat()
         val dominantRatio = maxOf(positiveShifts, negativeShifts).toFloat() / totalPixels.toFloat()
+        val deltaThreshold = config.pixelLumaDeltaThreshold.toFloat()
 
-        val isGlobalExposureJump =
+        val isGlobalExposureCandidate =
             dominantRatio >= globalShiftDominanceRatio &&
                 abs(meanSignedDelta) >= globalShiftMinMeanDelta
 
-        if (isGlobalExposureJump) {
-            previousLuma = lumaSamples.copyOf()
+        if (isGlobalExposureCandidate) {
+            // Compute exact p10..p90 spread of signed pixel deltas via 511-bin histogram.
+            // A true uniform light-switch / cloud jump has tight p90 - p10 spread (< 16 luma);
+            // a close hand + concurrent AE creates a bimodal split (wide p90 - p10 spread) and must trigger.
+            val hist = IntArray(511)
             for (i in 0 until totalPixels) {
-                bg[i] = (lumaSamples[i].toInt() and 0xFF).toFloat()
+                val cur = lumaSamples[i].toInt() and 0xFF
+                val old = prev[i].toInt() and 0xFF
+                val d = (cur - old).coerceIn(-255, 255)
+                hist[d + 255]++
             }
-            consecutiveMotionCount = 0
-            activeSequenceOriginLabel = null
-            lastOriginZoneSeenMs = 0L
-            return AnalysisResult.GlobalExposureSuppressed(
-                meanSignedDelta = meanSignedDelta,
-                dominantDirectionRatio = dominantRatio
-            )
+            val p10Target = (totalPixels * 0.10f).toInt().coerceAtLeast(1)
+            val p90Target = (totalPixels * 0.90f).toInt().coerceAtLeast(1)
+            var cumulative = 0
+            var p10 = 0
+            var p90 = 0
+            var foundP10 = false
+            for (bin in 0 until 511) {
+                cumulative += hist[bin]
+                if (!foundP10 && cumulative >= p10Target) {
+                    p10 = bin - 255
+                    foundP10 = true
+                }
+                if (cumulative >= p90Target) {
+                    p90 = bin - 255
+                    break
+                }
+            }
+            val deltaSpread = p90 - p10
+            if (deltaSpread < 16) {
+                previousLuma = lumaSamples.copyOf()
+                for (i in 0 until totalPixels) {
+                    bg[i] = (bg[i] + meanSignedDelta).coerceIn(0f, 255f)
+                }
+                consecutiveMotionCount = 0
+                activeSequenceOriginLabel = null
+                lastOriginZoneSeenMs = 0L
+                return AnalysisResult.GlobalExposureSuppressed(
+                    meanSignedDelta = meanSignedDelta,
+                    dominantDirectionRatio = dominantRatio
+                )
+            }
         }
 
         // 2. Illumination-Normalized Difference against Adaptive Running Background Model
-        val deltaThreshold = config.pixelLumaDeltaThreshold.toFloat()
         val rawBgDiff = FloatArray(totalPixels)
         var quietDeltaSum = 0.0
         var quietCount = 0
@@ -165,8 +195,8 @@ class MotionDetector(
             }
         }
 
-        // Compensate for gradual sunlight / auto-exposure drift when >= 50% of scene is calm background
-        val illuminationBias = if (quietCount >= totalPixels / 2 && quietCount > 0) {
+        // Compensate for gradual sunlight / auto-exposure drift when >= 25% of scene is calm background
+        val illuminationBias = if (quietCount >= totalPixels / 4 && quietCount > 0) {
             (quietDeltaSum / quietCount.toDouble()).toFloat().coerceIn(-15f, 15f)
         } else {
             0f

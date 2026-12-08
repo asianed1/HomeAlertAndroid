@@ -153,11 +153,11 @@ export class WebMotionDetector {
   private activeSequenceOriginLabel: string | null = null;
   private lastOriginZoneSeenMs = 0;
 
-  private readonly minFrameIntervalMs = 280; // ~3.5 FPS
+  private readonly minFrameIntervalMs = 200; // ~5 FPS catches quick crossings & hand waves cleanly
   private readonly requiredConsecutiveFrames = 2;
-  private readonly pixelLumaDeltaThreshold = 26;
-  private readonly globalShiftDominanceRatio = 0.65;
-  private readonly globalShiftMinMeanDelta = 10;
+  private readonly pixelLumaDeltaThreshold = 20;
+  private readonly globalShiftDominanceRatio = 0.88;
+  private readonly globalShiftMinMeanDelta = 15;
   private readonly originMemoryWindowMs = 4_000;
   private readonly halfGuardband = 0.03;
 
@@ -221,7 +221,7 @@ export class WebMotionDetector {
       };
     }
 
-    // 1. Instantaneous global exposure shift guard
+    // 1. Instantaneous whole-frame light-switch / flash guard (requires >= 88% uniform shift)
     let positiveShifts = 0;
     let negativeShifts = 0;
     let signedDeltaSum = 0;
@@ -240,21 +240,45 @@ export class WebMotionDetector {
       dominantRatio >= this.globalShiftDominanceRatio &&
       Math.abs(meanSignedDelta) >= this.globalShiftMinMeanDelta
     ) {
-      this.prevLuma = curLuma;
+      const hist = new Int32Array(511);
       for (let i = 0; i < pixelCount; i++) {
-        this.backgroundLuma[i] = curLuma[i];
+        const d = Math.max(-255, Math.min(255, curLuma[i] - this.prevLuma[i]));
+        hist[d + 255]++;
       }
-      this.consecutiveFrames = 0;
-      this.activeSequenceOriginLabel = null;
-      this.lastOriginZoneSeenMs = 0;
-      return {
-        status: 'EXPOSURE_SUPPRESSED',
-        changedAreaPercent: 0,
-        meanSignedDelta,
-        consecutiveFrames: 0,
-        cooldownRemainingSeconds: 0,
-        boundingBox: null,
-      };
+      const p10Target = Math.max(1, Math.floor(pixelCount * 0.1));
+      const p90Target = Math.max(1, Math.floor(pixelCount * 0.9));
+      let cumulative = 0;
+      let p10 = 0;
+      let p90 = 0;
+      let foundP10 = false;
+      for (let bin = 0; bin < 511; bin++) {
+        cumulative += hist[bin];
+        if (!foundP10 && cumulative >= p10Target) {
+          p10 = bin - 255;
+          foundP10 = true;
+        }
+        if (cumulative >= p90Target) {
+          p90 = bin - 255;
+          break;
+        }
+      }
+      if (p90 - p10 < 16) {
+        this.prevLuma = curLuma;
+        for (let i = 0; i < pixelCount; i++) {
+          this.backgroundLuma[i] = Math.max(0, Math.min(255, this.backgroundLuma[i] + meanSignedDelta));
+        }
+        this.consecutiveFrames = 0;
+        this.activeSequenceOriginLabel = null;
+        this.lastOriginZoneSeenMs = 0;
+        return {
+          status: 'EXPOSURE_SUPPRESSED',
+          changedAreaPercent: 0,
+          meanSignedDelta,
+          consecutiveFrames: 0,
+          cooldownRemainingSeconds: 0,
+          boundingBox: null,
+        };
+      }
     }
 
     // 2. Illumination-normalized difference against Selective EMA Background
@@ -273,7 +297,7 @@ export class WebMotionDetector {
     }
 
     const illuminationBias =
-      quietCount >= pixelCount / 2 && quietCount > 0
+      quietCount >= pixelCount / 4 && quietCount > 0
         ? Math.max(-15, Math.min(15, quietDeltaSum / quietCount))
         : 0;
 
