@@ -156,7 +156,7 @@ export class WebMotionDetector {
 
   private readonly minFrameIntervalMs = 160; // ~6 FPS catches quick finger/hand waves cleanly
   private readonly requiredConsecutiveFrames = 2;
-  private readonly pixelLumaDeltaThreshold = 12;
+  private readonly pixelLumaDeltaThreshold = 9;
   private readonly globalShiftDominanceRatio = 0.88;
   private readonly globalShiftMinMeanDelta = 18;
   private readonly originMemoryWindowMs = 4_000;
@@ -344,7 +344,7 @@ export class WebMotionDetector {
     }
 
     // 4. Connected-component object clustering + proximity merging
-    const minClusterPixels = Math.min(12, Math.max(3, Math.floor(pixelCount * 0.0004)));
+    const minClusterPixels = Math.min(6, Math.max(3, Math.floor(pixelCount * 0.00015)));
     const clusters = extractConnectedBlobs(cleanMask, width, height, pixelCount, minClusterPixels);
 
     let objectPixelCount = 0;
@@ -360,8 +360,8 @@ export class WebMotionDetector {
       for (const blob of clusters) {
         if (blob.pixelCount > primary.pixelCount) primary = blob;
       }
-      const marginX = Math.max(2, Math.floor(width * 0.12));
-      const marginY = Math.max(1, Math.floor(height * 0.12));
+      const marginX = Math.max(2, Math.floor(width * 0.18));
+      const marginY = Math.max(1, Math.floor(height * 0.18));
 
       for (const blob of clusters) {
         const nearPrimary =
@@ -383,10 +383,10 @@ export class WebMotionDetector {
     }
 
     // 4.5 Temporal Frame-to-Frame Motion Verification
-    const temporalThreshold = Math.max(4, Math.floor(this.pixelLumaDeltaThreshold * 0.3));
+    const temporalThreshold = Math.max(3, Math.floor(this.pixelLumaDeltaThreshold * 0.25));
     let hasTemporalMotion = false;
     if (objectPixelCount > 0) {
-      const minTemporalPixels = Math.min(4, Math.max(2, Math.floor(pixelCount * 0.0001)));
+      const minTemporalPixels = Math.min(3, Math.max(2, Math.floor(pixelCount * 0.00008)));
       const is2D = width * height === pixelCount && height > 1;
       let temporalActiveCount = 0;
 
@@ -496,12 +496,12 @@ export class WebMotionDetector {
           ? 0.35
           : !rawMask[i]
             ? 0.08
-            : !hasTemporalMotion && this.staticObjectFramesCount >= 2
+            : !hasTemporalMotion && this.staticObjectFramesCount >= 6
               ? 0.25
               : !hasTemporalMotion
-                ? 0.05
+                ? 0.03
                 : !isSignificantMotion
-                  ? 0.06
+                  ? 0.02
                   : 0.015;
       bg[i] = bg[i] + alpha * (curLuma[i] - bg[i]);
     }

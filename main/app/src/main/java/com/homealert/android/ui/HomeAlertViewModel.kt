@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 class HomeAlertViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -192,6 +193,11 @@ class HomeAlertViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             refreshGallery()
+            _lastBannerMessage.value = String.format(
+                Locale.US,
+                "Snapshot saved (%.1f%% motion)",
+                motionPercent
+            )
 
             val outcome = dispatcher.dispatchSnapshotAlert(
                 fileName = saved.fileName,

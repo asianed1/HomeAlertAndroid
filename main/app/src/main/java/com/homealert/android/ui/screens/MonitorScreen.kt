@@ -89,7 +89,8 @@ fun MonitorScreen(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FIT_CENTER
         }
     }
 
@@ -144,140 +145,149 @@ fun MonitorScreen(
             }
         }
 
-        // CameraX Live Preview Viewport
+        // CameraX Live Preview Viewport (3:4 inner frame matches portrait sensor FOV)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center
         ) {
-            if (hasCameraPermission) {
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Camera permission required", color = Color.White)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = onRequestPermissions) {
-                        Text("Grant Camera & Alert Permissions")
-                    }
-                }
-            }
-
-            // Exit Delay Countdown Overlay
-            if (monitoringState == MonitoringState.EXIT_DELAY) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center
-                ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .aspectRatio(3f / 4f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (hasCameraPermission) {
+                    AndroidView(
+                        factory = { previewView },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "${exitDelayRemaining}s",
-                            fontSize = 48.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FailoverAmber
-                        )
-                        Text(
-                            text = "Exit room now — arming automatically",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Text("Camera permission required", color = Color.White)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(onClick = onRequestPermissions) {
+                            Text("Grant Camera & Alert Permissions")
+                        }
+                    }
+                }
+
+                // Exit Delay Countdown Overlay
+                if (monitoringState == MonitoringState.EXIT_DELAY) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.72f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "${exitDelayRemaining}s",
+                                fontSize = 48.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = FailoverAmber
+                            )
+                            Text(
+                                text = "Exit room now — arming automatically",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+
+                // Green Dual-Line Zone Overlay & Live Bounding Box (visible during Setup AND Armed)
+                if (hasCameraPermission && monitoringState != MonitoringState.EXIT_DELAY) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val halfBand = 0.03f
+                        val gridGreen = Color(0xFF22C55E).copy(alpha = 0.72f)
+                        val bandFill = Color(0xFF22C55E).copy(alpha = 0.09f)
+                        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+
+                        // Vertical dual-line hysteresis borders
+                        for (k in 1 until settings.zoneLayout.cols) {
+                            val center = k.toFloat() / settings.zoneLayout.cols.toFloat()
+                            val x1 = (center - halfBand) * size.width
+                            val x2 = (center + halfBand) * size.width
+                            drawRect(
+                                color = bandFill,
+                                topLeft = Offset(x1, 0f),
+                                size = Size(x2 - x1, size.height)
+                            )
+                            drawLine(
+                                color = gridGreen,
+                                start = Offset(x1, 0f),
+                                end = Offset(x1, size.height),
+                                strokeWidth = 2f,
+                                pathEffect = dashEffect
+                            )
+                            drawLine(
+                                color = gridGreen,
+                                start = Offset(x2, 0f),
+                                end = Offset(x2, size.height),
+                                strokeWidth = 2f,
+                                pathEffect = dashEffect
+                            )
+                        }
+
+                        // Horizontal dual-line hysteresis border
+                        for (r in 1 until settings.zoneLayout.rows) {
+                            val center = r.toFloat() / settings.zoneLayout.rows.toFloat()
+                            val y1 = (center - halfBand) * size.height
+                            val y2 = (center + halfBand) * size.height
+                            drawRect(
+                                color = bandFill,
+                                topLeft = Offset(0f, y1),
+                                size = Size(size.width, y2 - y1)
+                            )
+                            drawLine(
+                                color = gridGreen,
+                                start = Offset(0f, y1),
+                                end = Offset(size.width, y1),
+                                strokeWidth = 2f,
+                                pathEffect = dashEffect
+                            )
+                            drawLine(
+                                color = gridGreen,
+                                start = Offset(0f, y2),
+                                end = Offset(size.width, y2),
+                                strokeWidth = 2f,
+                                pathEffect = dashEffect
+                            )
+                        }
+
+                        // Live motion bounding box (Setup calibration + Armed)
+                        telemetry.boundingBox?.let { box ->
+                            val boxColor = when {
+                                box.crossedFromLabel != null -> Color(0xFF22C55E)
+                                box.inGuardband -> FailoverAmber
+                                else -> Color(0xFF4ADE80)
+                            }
+                            val leftPx = box.left * size.width
+                            val topPx = box.top * size.height
+                            val widthPx = ((box.right - box.left) * size.width).coerceAtLeast(10f)
+                            val heightPx = ((box.bottom - box.top) * size.height).coerceAtLeast(10f)
+
+                            drawRect(
+                                color = boxColor,
+                                topLeft = Offset(leftPx, topPx),
+                                size = Size(widthPx, heightPx),
+                                style = Stroke(width = 3.5f)
+                            )
+                            drawCircle(
+                                color = boxColor,
+                                radius = 6f,
+                                center = Offset(box.centroidX * size.width, box.centroidY * size.height)
+                            )
+                        }
                     }
                 }
             }
 
-            // Green Dual-Line Zone Overlay & Live Bounding Box (visible during Setup AND Armed)
             if (hasCameraPermission && monitoringState != MonitoringState.EXIT_DELAY) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val halfBand = 0.03f
-                    val gridGreen = Color(0xFF22C55E).copy(alpha = 0.72f)
-                    val bandFill = Color(0xFF22C55E).copy(alpha = 0.09f)
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-
-                    // Vertical dual-line hysteresis borders
-                    for (k in 1 until settings.zoneLayout.cols) {
-                        val center = k.toFloat() / settings.zoneLayout.cols.toFloat()
-                        val x1 = (center - halfBand) * size.width
-                        val x2 = (center + halfBand) * size.width
-                        drawRect(
-                            color = bandFill,
-                            topLeft = Offset(x1, 0f),
-                            size = Size(x2 - x1, size.height)
-                        )
-                        drawLine(
-                            color = gridGreen,
-                            start = Offset(x1, 0f),
-                            end = Offset(x1, size.height),
-                            strokeWidth = 2f,
-                            pathEffect = dashEffect
-                        )
-                        drawLine(
-                            color = gridGreen,
-                            start = Offset(x2, 0f),
-                            end = Offset(x2, size.height),
-                            strokeWidth = 2f,
-                            pathEffect = dashEffect
-                        )
-                    }
-
-                    // Horizontal dual-line hysteresis border
-                    for (r in 1 until settings.zoneLayout.rows) {
-                        val center = r.toFloat() / settings.zoneLayout.rows.toFloat()
-                        val y1 = (center - halfBand) * size.height
-                        val y2 = (center + halfBand) * size.height
-                        drawRect(
-                            color = bandFill,
-                            topLeft = Offset(0f, y1),
-                            size = Size(size.width, y2 - y1)
-                        )
-                        drawLine(
-                            color = gridGreen,
-                            start = Offset(0f, y1),
-                            end = Offset(size.width, y1),
-                            strokeWidth = 2f,
-                            pathEffect = dashEffect
-                        )
-                        drawLine(
-                            color = gridGreen,
-                            start = Offset(0f, y2),
-                            end = Offset(size.width, y2),
-                            strokeWidth = 2f,
-                            pathEffect = dashEffect
-                        )
-                    }
-
-                    // Live motion bounding box (Setup calibration + Armed)
-                    telemetry.boundingBox?.let { box ->
-                        val boxColor = when {
-                            box.crossedFromLabel != null -> Color(0xFF22C55E)
-                            box.inGuardband -> FailoverAmber
-                            else -> Color(0xFF4ADE80)
-                        }
-                        val leftPx = box.left * size.width
-                        val topPx = box.top * size.height
-                        val widthPx = ((box.right - box.left) * size.width).coerceAtLeast(10f)
-                        val heightPx = ((box.bottom - box.top) * size.height).coerceAtLeast(10f)
-
-                        drawRect(
-                            color = boxColor,
-                            topLeft = Offset(leftPx, topPx),
-                            size = Size(widthPx, heightPx),
-                            style = Stroke(width = 3.5f)
-                        )
-                        drawCircle(
-                            color = boxColor,
-                            radius = 6f,
-                            center = Offset(box.centroidX * size.width, box.centroidY * size.height)
-                        )
-                    }
-                }
 
                 Row(
                     modifier = Modifier
@@ -311,7 +321,7 @@ fun MonitorScreen(
                                 "Cooldown ${telemetry.cooldownRemainingSeconds}s"
                             telemetry.lastAnalysisFps > 0f ->
                                 "${settings.zoneLayout.label} • ${telemetry.lastAnalysisFps.roundToInt()} fps"
-                            else -> settings.zoneLayout.label
+                            else -> "${settings.zoneLayout.label} • waiting camera"
                         },
                         color = Color.LightGray,
                         style = MaterialTheme.typography.labelSmall
@@ -351,11 +361,11 @@ fun MonitorScreen(
                         )
                     }
                     Slider(
-                        value = settings.sensitivityPercent,
+                        value = settings.sensitivityPercent.coerceIn(0.2f, 15.0f),
                         onValueChange = { value ->
-                            onUpdateSettings { it.copy(sensitivityPercent = (value * 2f).roundToInt() / 2f) }
+                            onUpdateSettings { it.copy(sensitivityPercent = (value * 5f).roundToInt() / 5f) }
                         },
-                        valueRange = 0.5f..25.0f
+                        valueRange = 0.2f..15.0f
                     )
                 }
 

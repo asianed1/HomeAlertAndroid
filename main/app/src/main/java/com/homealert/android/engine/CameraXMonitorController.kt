@@ -1,6 +1,7 @@
 package com.homealert.android.engine
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.media.MediaActionSound
@@ -49,6 +50,8 @@ class CameraXMonitorController(
     @Volatile
     private var currentSettings: AppSettings = AppSettings()
 
+    private val hasFlashUnit: Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
     private var lastFrameTickMs: Long = 0L
@@ -111,7 +114,7 @@ class CameraXMonitorController(
                     .setResolutionSelector(captureResolution)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .setFlashMode(
-                        if (currentSettings.deterrentFlashEnabled) {
+                        if (currentSettings.deterrentFlashEnabled && hasFlashUnit) {
                             ImageCapture.FLASH_MODE_ON
                         } else {
                             ImageCapture.FLASH_MODE_OFF
@@ -133,7 +136,21 @@ class CameraXMonitorController(
                         // fall back to Preview + ImageAnalysis and capture snapshots via YUV fallback.
                         provider.unbindAll()
                         imageCapture = null
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis)
+                        try {
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis)
+                        } catch (_: Exception) {
+                            provider.unbindAll()
+                            val defaultAnalysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        processFrame(imageProxy)
+                                    }
+                                }
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, defaultAnalysis)
+                        }
                     }
                 } else {
                     try {
@@ -142,7 +159,21 @@ class CameraXMonitorController(
                     } catch (_: Exception) {
                         provider.unbindAll()
                         imageCapture = null
-                        provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis)
+                        try {
+                            provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis)
+                        } catch (_: Exception) {
+                            provider.unbindAll()
+                            val defaultAnalysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        processFrame(imageProxy)
+                                    }
+                                }
+                            provider.bindToLifecycle(lifecycleOwner, selector, defaultAnalysis)
+                        }
                     }
                 }
             } catch (exc: Exception) {
@@ -298,11 +329,11 @@ class CameraXMonitorController(
                 captureInFlight.set(false)
             }
         }
-        mainHandler.postDelayed(watchdogRunnable, 4_500L)
+        mainHandler.postDelayed(watchdogRunnable, 2_500L)
 
         mainExecutor.execute {
             runCatching {
-                capture.flashMode = if (settings.deterrentFlashEnabled) {
+                capture.flashMode = if (settings.deterrentFlashEnabled && hasFlashUnit) {
                     ImageCapture.FLASH_MODE_ON
                 } else {
                     ImageCapture.FLASH_MODE_OFF

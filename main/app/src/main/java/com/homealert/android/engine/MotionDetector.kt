@@ -21,8 +21,8 @@ class MotionDetector(
     private val halfGuardband: Float = 0.03f // ~6% wide dual-line border guardband
 ) {
     data class Config(
-        val sensitivityAreaPercent: Float = 1.5f,
-        val pixelLumaDeltaThreshold: Int = 12,
+        val sensitivityAreaPercent: Float = 0.6f,
+        val pixelLumaDeltaThreshold: Int = 9,
         val cooldownSeconds: Int = 20,
         val requireRegionCrossing: Boolean = false,
         val zoneLayout: ZoneLayout = ZoneLayout.FOUR_ZONES
@@ -251,7 +251,7 @@ class MotionDetector(
         }
 
         // 4. Connected-Component Clustering (8-connected BFS) to isolate the primary moving object
-        val minClusterPixels = (totalPixels * 0.0004f).toInt().coerceIn(3, 12)
+        val minClusterPixels = (totalPixels * 0.00015f).toInt().coerceIn(3, 6)
         val clusters = extractConnectedBlobs(cleanMask, width, height, totalPixels, minClusterPixels)
 
         var objectPixelCount = 0
@@ -264,8 +264,8 @@ class MotionDetector(
 
         if (clusters.isNotEmpty()) {
             val primary = clusters.maxByOrNull { it.pixelCount }!!
-            val marginX = (width * 0.12f).toInt().coerceAtLeast(2)
-            val marginY = (height * 0.12f).toInt().coerceAtLeast(1)
+            val marginX = (width * 0.18f).toInt().coerceAtLeast(2)
+            val marginY = (height * 0.18f).toInt().coerceAtLeast(1)
 
             for (blob in clusters) {
                 val overlapsOrNear =
@@ -290,9 +290,9 @@ class MotionDetector(
         // 4.5 Temporal Frame-to-Frame Motion Verification:
         // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes,
         // while keeping soft/blurred edges of moving fingers, hands, and bodies responsive.
-        val temporalThreshold = maxOf(4, (deltaThreshold * 0.3f).toInt())
+        val temporalThreshold = maxOf(3, (deltaThreshold * 0.25f).toInt())
         val hasTemporalMotion = if (objectPixelCount > 0) {
-            val minTemporalPixels = (totalPixels * 0.0001f).toInt().coerceIn(2, 4)
+            val minTemporalPixels = (totalPixels * 0.00008f).toInt().coerceIn(2, 3)
             val is2D = width * height == totalPixels && height > 1
             var temporalActiveCount = 0
 
@@ -420,9 +420,9 @@ class MotionDetector(
             val alpha = when {
                 cooldownRemaining > 0 -> 0.35f
                 !rawMask[i] -> 0.08f
-                !hasTemporalMotion && staticObjectFramesCount >= 2 -> 0.25f // Rapidly absorb persistently unmoving objects
-                !hasTemporalMotion -> 0.05f // Preserve 1-frame turnaround pause without wiping target
-                !isSignificantMotion -> 0.06f
+                !hasTemporalMotion && staticObjectFramesCount >= 6 -> 0.25f // Absorb persistently unmoving objects after ~1s
+                !hasTemporalMotion -> 0.03f // Preserve slow movers / brief pauses without wiping target
+                !isSignificantMotion -> 0.02f // Hold partial emerging motion intact
                 else -> 0.015f // Hold active movers against background
             }
             bg[i] = bg[i] + alpha * (cur - bg[i])

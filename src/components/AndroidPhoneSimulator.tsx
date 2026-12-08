@@ -711,9 +711,9 @@ export const AndroidPhoneSimulator: React.FC<Props> = ({
                   </div>
                   <input
                     type="range"
-                    min={0.5}
-                    max={25}
-                    step={0.5}
+                    min={0.2}
+                    max={15}
+                    step={0.2}
                     value={settings.sensitivityPercent}
                     onChange={(e) => onUpdateSettings({ sensitivityPercent: parseFloat(e.target.value) })}
                     className="w-full accent-sky-400"
