@@ -97,11 +97,11 @@ class CameraXMonitorController(
                         }
                     }
 
-                // Cap ImageCapture at 1080p so Preview + ImageAnalysis + ImageCapture fits all Camera2 LIMITED devices
+                // Prefer 1280x960 ImageCapture for broad Camera2 compatibility
                 val captureResolution = ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(1920, 1080),
+                            Size(1280, 960),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                         )
                     )
@@ -119,17 +119,31 @@ class CameraXMonitorController(
                     )
                     .setJpegQuality(92)
                     .build()
-                imageCapture = capture
 
                 val selector = CameraSelector.DEFAULT_BACK_CAMERA
                 if (previewView != null && !stealthMode) {
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis, capture)
+                    try {
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis, capture)
+                        imageCapture = capture
+                    } catch (_: Exception) {
+                        // LEGACY / strict LIMITED Camera2 devices only allow 2 simultaneous streams;
+                        // fall back to Preview + ImageAnalysis and capture snapshots via YUV fallback.
+                        provider.unbindAll()
+                        imageCapture = null
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, imageAnalysis)
+                    }
                 } else {
-                    // In Stealth / Blackout Mode, keep ImageAnalysis & ImageCapture alive without Preview GPU overhead
-                    provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis, capture)
+                    try {
+                        provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis, capture)
+                        imageCapture = capture
+                    } catch (_: Exception) {
+                        provider.unbindAll()
+                        imageCapture = null
+                        provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis)
+                    }
                 }
             } catch (exc: Exception) {
                 onError("CameraX bind error: ${exc.message ?: exc.javaClass.simpleName}")

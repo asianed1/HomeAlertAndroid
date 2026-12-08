@@ -156,7 +156,7 @@ export class WebMotionDetector {
 
   private readonly minFrameIntervalMs = 160; // ~6 FPS catches quick finger/hand waves cleanly
   private readonly requiredConsecutiveFrames = 2;
-  private readonly pixelLumaDeltaThreshold = 16;
+  private readonly pixelLumaDeltaThreshold = 12;
   private readonly globalShiftDominanceRatio = 0.88;
   private readonly globalShiftMinMeanDelta = 18;
   private readonly originMemoryWindowMs = 4_000;
@@ -344,7 +344,7 @@ export class WebMotionDetector {
     }
 
     // 4. Connected-component object clustering + proximity merging
-    const minClusterPixels = Math.max(3, Math.floor(pixelCount * 0.001));
+    const minClusterPixels = Math.min(12, Math.max(3, Math.floor(pixelCount * 0.0004)));
     const clusters = extractConnectedBlobs(cleanMask, width, height, pixelCount, minClusterPixels);
 
     let objectPixelCount = 0;
@@ -383,10 +383,10 @@ export class WebMotionDetector {
     }
 
     // 4.5 Temporal Frame-to-Frame Motion Verification
-    const temporalThreshold = Math.max(5, Math.floor(this.pixelLumaDeltaThreshold * 0.35));
+    const temporalThreshold = Math.max(4, Math.floor(this.pixelLumaDeltaThreshold * 0.3));
     let hasTemporalMotion = false;
     if (objectPixelCount > 0) {
-      const minTemporalPixels = Math.min(5, Math.max(2, Math.floor(pixelCount * 0.0001)));
+      const minTemporalPixels = Math.min(4, Math.max(2, Math.floor(pixelCount * 0.0001)));
       const is2D = width * height === pixelCount && height > 1;
       let temporalActiveCount = 0;
 

@@ -306,10 +306,12 @@ fun MonitorScreen(
                         style = MaterialTheme.typography.labelSmall
                     )
                     Text(
-                        text = if (monitoringState == MonitoringState.ARMED && telemetry.cooldownRemainingSeconds > 0) {
-                            "Cooldown ${telemetry.cooldownRemainingSeconds}s"
-                        } else {
-                            settings.zoneLayout.label
+                        text = when {
+                            monitoringState == MonitoringState.ARMED && telemetry.cooldownRemainingSeconds > 0 ->
+                                "Cooldown ${telemetry.cooldownRemainingSeconds}s"
+                            telemetry.lastAnalysisFps > 0f ->
+                                "${settings.zoneLayout.label} • ${telemetry.lastAnalysisFps.roundToInt()} fps"
+                            else -> settings.zoneLayout.label
                         },
                         color = Color.LightGray,
                         style = MaterialTheme.typography.labelSmall

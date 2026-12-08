@@ -33,14 +33,14 @@ class SettingsRepository(context: Context) {
         val zoneLayoutName = prefs.getString("zone_layout", ZoneLayout.FOUR_ZONES.name)
 
         var sensitivity = prefs.getFloat("sensitivity_percent", 1.5f)
-        var lumaDelta = prefs.getInt("luma_delta_threshold", 16)
-        if (!prefs.getBoolean("prefs_v2_sensitivity_migrated", false)) {
+        var lumaDelta = prefs.getInt("luma_delta_threshold", 12)
+        if (!prefs.getBoolean("prefs_v3_sensitivity_migrated", false)) {
             if (sensitivity >= 4.9f) sensitivity = 1.5f
-            if (lumaDelta >= 20) lumaDelta = 16
+            if (lumaDelta >= 15) lumaDelta = 12
             prefs.edit()
                 .putFloat("sensitivity_percent", sensitivity)
                 .putInt("luma_delta_threshold", lumaDelta)
-                .putBoolean("prefs_v2_sensitivity_migrated", true)
+                .putBoolean("prefs_v3_sensitivity_migrated", true)
                 .apply()
         }
 

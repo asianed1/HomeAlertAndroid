@@ -22,7 +22,7 @@ class MotionDetector(
 ) {
     data class Config(
         val sensitivityAreaPercent: Float = 1.5f,
-        val pixelLumaDeltaThreshold: Int = 16,
+        val pixelLumaDeltaThreshold: Int = 12,
         val cooldownSeconds: Int = 20,
         val requireRegionCrossing: Boolean = false,
         val zoneLayout: ZoneLayout = ZoneLayout.FOUR_ZONES
@@ -251,7 +251,7 @@ class MotionDetector(
         }
 
         // 4. Connected-Component Clustering (8-connected BFS) to isolate the primary moving object
-        val minClusterPixels = (totalPixels * 0.001f).toInt().coerceAtLeast(3)
+        val minClusterPixels = (totalPixels * 0.0004f).toInt().coerceIn(3, 12)
         val clusters = extractConnectedBlobs(cleanMask, width, height, totalPixels, minClusterPixels)
 
         var objectPixelCount = 0
@@ -290,9 +290,9 @@ class MotionDetector(
         // 4.5 Temporal Frame-to-Frame Motion Verification:
         // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes,
         // while keeping soft/blurred edges of moving fingers, hands, and bodies responsive.
-        val temporalThreshold = maxOf(5, (deltaThreshold * 0.35f).toInt())
+        val temporalThreshold = maxOf(4, (deltaThreshold * 0.3f).toInt())
         val hasTemporalMotion = if (objectPixelCount > 0) {
-            val minTemporalPixels = (totalPixels * 0.0001f).toInt().coerceIn(2, 5)
+            val minTemporalPixels = (totalPixels * 0.0001f).toInt().coerceIn(2, 4)
             val is2D = width * height == totalPixels && height > 1
             var temporalActiveCount = 0
 
