@@ -318,7 +318,7 @@ class MotionDetector(
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
-        } else if (isSignificantMotion && boundingBox != null) {
+        } else if (changedPercent >= config.sensitivityAreaPercent && boundingBox != null) {
             val hadPriorZoneInWindow = activeSequenceOriginLabel != null
             if (!boundingBox.inGuardband) {
                 if (!hadPriorZoneInWindow) {

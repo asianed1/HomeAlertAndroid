@@ -268,11 +268,13 @@ class MotionDetectorTest {
         val w = 30
         val h = 20
         val bg = solidFrame(w * h, 60)
-        // Entire room drifts +12 luma (60 -> 72), AND an intruder (165) stands at Top-Right (20..25, 2..7)
-        val shiftedWithPerson = frameWith2DBox(w, h, 72, 20..25, 2..7, 165)
+        val drift1 = solidFrame(w * h, 66)
+        // Entire room drifts gradually (+6 -> +12 luma cumulative), AND an intruder (165) stands at Top-Right (20..25, 2..7)
+        val drift2WithPerson = frameWith2DBox(w, h, 72, 20..25, 2..7, 165)
 
         detector.analyzeFrame(bg, 1_000L, config, w, h)
-        val res = detector.analyzeFrame(shiftedWithPerson, 1_300L, config, w, h, previewOnly = true)
+        detector.analyzeFrame(drift1, 1_300L, config, w, h, previewOnly = true)
+        val res = detector.analyzeFrame(drift2WithPerson, 1_600L, config, w, h, previewOnly = true)
         assertTrue(res is MotionDetector.AnalysisResult.Idle)
         val box = (res as MotionDetector.AnalysisResult.Idle).boundingBox!!
         assertEquals("Top-Right", box.zoneLabel)
