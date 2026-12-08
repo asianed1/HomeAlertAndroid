@@ -71,6 +71,7 @@ class MotionDetector(
     private var lastAnalyzedTimestampMs: Long = 0L
     private var lastTriggerTimestampMs: Long = Long.MIN_VALUE / 2
     private var consecutiveMotionCount: Int = 0
+    private var staticObjectFramesCount: Int = 0
     private var activeSequenceOriginLabel: String? = null
     private var lastOriginZoneSeenMs: Long = 0L
 
@@ -81,6 +82,7 @@ class MotionDetector(
         backgroundLuma = null
         lastAnalyzedTimestampMs = 0L
         consecutiveMotionCount = 0
+        staticObjectFramesCount = 0
         activeSequenceOriginLabel = null
         lastOriginZoneSeenMs = 0L
     }
@@ -105,6 +107,7 @@ class MotionDetector(
             previousLuma = lumaSamples.copyOf()
             backgroundLuma = FloatArray(totalPixels) { idx -> (lumaSamples[idx].toInt() and 0xFF).toFloat() }
             consecutiveMotionCount = 0
+            staticObjectFramesCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
             return AnalysisResult.BaselineCaptured
@@ -171,6 +174,7 @@ class MotionDetector(
                     bg[i] = (bg[i] + meanSignedDelta).coerceIn(0f, 255f)
                 }
                 consecutiveMotionCount = 0
+                staticObjectFramesCount = 0
                 activeSequenceOriginLabel = null
                 lastOriginZoneSeenMs = 0L
                 return AnalysisResult.GlobalExposureSuppressed(
@@ -284,10 +288,11 @@ class MotionDetector(
         }
 
         // 4.5 Temporal Frame-to-Frame Motion Verification:
-        // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes.
-        val temporalThreshold = maxOf(8, (deltaThreshold * 0.6f).toInt())
+        // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes,
+        // while keeping soft/blurred edges of moving fingers, hands, and bodies responsive.
+        val temporalThreshold = maxOf(5, (deltaThreshold * 0.35f).toInt())
         val hasTemporalMotion = if (objectPixelCount > 0) {
-            val minTemporalPixels = (totalPixels * 0.00025f).toInt().coerceIn(3, 10)
+            val minTemporalPixels = (totalPixels * 0.0001f).toInt().coerceIn(2, 5)
             val is2D = width * height == totalPixels && height > 1
             var temporalActiveCount = 0
 
@@ -350,6 +355,12 @@ class MotionDetector(
             false
         }
 
+        if (objectPixelCount > 0 && !hasTemporalMotion) {
+            staticObjectFramesCount++
+        } else {
+            staticObjectFramesCount = 0
+        }
+
         if (activeSequenceOriginLabel != null &&
             (timestampMs - lastOriginZoneSeenMs) > originMemoryWindowMs
         ) {
@@ -409,7 +420,8 @@ class MotionDetector(
             val alpha = when {
                 cooldownRemaining > 0 -> 0.35f
                 !rawMask[i] -> 0.08f
-                !hasTemporalMotion -> 0.25f // Rapidly absorb unmoving foreground artifacts
+                !hasTemporalMotion && staticObjectFramesCount >= 2 -> 0.25f // Rapidly absorb persistently unmoving objects
+                !hasTemporalMotion -> 0.05f // Preserve 1-frame turnaround pause without wiping target
                 !isSignificantMotion -> 0.06f
                 else -> 0.015f // Hold active movers against background
             }
@@ -444,6 +456,7 @@ class MotionDetector(
             if (!previewOnly && readyToTrigger) {
                 lastTriggerTimestampMs = timestampMs
                 consecutiveMotionCount = 0
+                staticObjectFramesCount = 0
                 activeSequenceOriginLabel = null
                 lastOriginZoneSeenMs = 0L
                 return AnalysisResult.Triggered(
@@ -454,7 +467,7 @@ class MotionDetector(
             }
         } else {
             consecutiveMotionCount = 0
-            if (!hasTemporalMotion) {
+            if (!hasTemporalMotion && staticObjectFramesCount >= 2) {
                 activeSequenceOriginLabel = null
                 lastOriginZoneSeenMs = 0L
             }

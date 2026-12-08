@@ -160,6 +160,7 @@ fun HomeAlertApp(
             StealthBlackoutOverlay(
                 monitoringState = monitoringState,
                 networkHealth = networkHealth,
+                snapshotCount = snapshots.size,
                 onUnlock = { viewModel.toggleStealthMode(false) }
             )
         }

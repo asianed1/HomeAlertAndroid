@@ -41,6 +41,7 @@ import com.homealert.android.ui.theme.FailoverAmber
 fun StealthBlackoutOverlay(
     monitoringState: MonitoringState,
     networkHealth: NetworkHealthState,
+    snapshotCount: Int = 0,
     onUnlock: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "stealthPulse")
@@ -88,7 +89,11 @@ fun StealthBlackoutOverlay(
                         .background(dotColor, CircleShape)
                 )
                 Text(
-                    text = if (monitoringState == MonitoringState.ARMED) "STEALTH ARMED" else "STEALTH STANDBY",
+                    text = if (monitoringState == MonitoringState.ARMED) {
+                        "STEALTH ARMED • $snapshotCount CAPTURES"
+                    } else {
+                        "STEALTH STANDBY"
+                    },
                     color = Color(0xFF2B313C),
                     fontSize = 12.sp,
                     letterSpacing = 1.5.sp

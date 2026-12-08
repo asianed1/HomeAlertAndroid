@@ -1,7 +1,11 @@
 package com.homealert.android.engine
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.MediaActionSound
+import android.os.Handler
+import android.os.Looper
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -17,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.homealert.android.data.model.AppSettings
 import com.homealert.android.data.model.MotionTelemetry
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -30,6 +35,8 @@ class CameraXMonitorController(
 ) {
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val motionDetector = MotionDetector()
     private val captureInFlight = AtomicBoolean(false)
     private val shutterSound = MediaActionSound().apply {
@@ -90,7 +97,18 @@ class CameraXMonitorController(
                         }
                     }
 
+                // Cap ImageCapture at 1080p so Preview + ImageAnalysis + ImageCapture fits all Camera2 LIMITED devices
+                val captureResolution = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                        )
+                    )
+                    .build()
+
                 val capture = ImageCapture.Builder()
+                    .setResolutionSelector(captureResolution)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .setFlashMode(
                         if (currentSettings.deterrentFlashEnabled) {
@@ -116,7 +134,7 @@ class CameraXMonitorController(
             } catch (exc: Exception) {
                 onError("CameraX bind error: ${exc.message ?: exc.javaClass.simpleName}")
             }
-        }, ContextCompat.getMainExecutor(context))
+        }, mainExecutor)
     }
 
     private fun processFrame(imageProxy: ImageProxy) {
@@ -185,13 +203,33 @@ class CameraXMonitorController(
                             boundingBox = result.boundingBox
                         )
                     )
-                    captureFullResolutionSnapshot(result.changedAreaPercent)
+                    val fallbackJpeg = extractFallbackJpeg(imageProxy)
+                    captureFullResolutionSnapshot(result.changedAreaPercent, fallbackJpeg)
                 }
             }
+        } catch (exc: Exception) {
+            onError("Motion analysis error: ${exc.message ?: exc.javaClass.simpleName}")
         } finally {
             imageProxy.close()
         }
     }
+
+    private fun extractFallbackJpeg(imageProxy: ImageProxy): ByteArray? = runCatching {
+        val raw = imageProxy.toBitmap()
+        val deg = imageProxy.imageInfo.rotationDegrees.toFloat()
+        val rotated = if (deg != 0f) {
+            val matrix = Matrix().apply { postRotate(deg) }
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+                if (it !== raw) raw.recycle()
+            }
+        } else {
+            raw
+        }
+        val baos = ByteArrayOutputStream()
+        rotated.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+        rotated.recycle()
+        baos.toByteArray()
+    }.getOrNull()
 
     private fun computeFps(nowMs: Long): Float {
         val prev = lastFrameTickMs
@@ -200,20 +238,22 @@ class CameraXMonitorController(
         return (1000f / (nowMs - prev).toFloat()).coerceIn(0.5f, 10f)
     }
 
-    private fun captureFullResolutionSnapshot(motionPercent: Float) {
-        val capture = imageCapture ?: run {
-            onError("Camera capture not initialized yet.")
-            return
-        }
+    private fun captureFullResolutionSnapshot(motionPercent: Float, fallbackJpeg: ByteArray?) {
         if (!captureInFlight.compareAndSet(false, true)) return
 
-        val settings = currentSettings
-        capture.flashMode = if (settings.deterrentFlashEnabled) {
-            ImageCapture.FLASH_MODE_ON
-        } else {
-            ImageCapture.FLASH_MODE_OFF
+        val capture = imageCapture
+        if (capture == null) {
+            if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                onMotionTriggered(fallbackJpeg, motionPercent)
+            } else {
+                onError("Camera capture not initialized yet.")
+            }
+            motionDetector.reset()
+            captureInFlight.set(false)
+            return
         }
 
+        val settings = currentSettings
         if (settings.deterrentShutterSoundEnabled) {
             runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
         }
@@ -221,47 +261,106 @@ class CameraXMonitorController(
         val tempFile = runCatching {
             File.createTempFile("homealert_cap_", ".jpg", context.cacheDir)
         }.getOrElse { exc ->
+            if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                onMotionTriggered(fallbackJpeg, motionPercent)
+            } else {
+                onError("Temp capture file failed: ${exc.message}")
+            }
+            motionDetector.reset()
             captureInFlight.set(false)
-            onError("Temp capture file failed: ${exc.message}")
             return
         }
 
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(tempFile).build()
-
-        capture.takePicture(
-            outputOptions,
-            captureExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    try {
-                        val bytes = if (tempFile.exists()) tempFile.readBytes() else ByteArray(0)
-                        if (bytes.isNotEmpty()) {
-                            onMotionTriggered(bytes, motionPercent)
-                        } else {
-                            onError("Captured snapshot was empty.")
-                        }
-                    } catch (exc: Exception) {
-                        onError("Capture read error: ${exc.message}")
-                    } finally {
-                        runCatching { tempFile.delete() }
-                        // Rebase reference frame after flash illumination settles
-                        motionDetector.reset()
-                        captureInFlight.set(false)
-                    }
+        val completed = AtomicBoolean(false)
+        val watchdogRunnable = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                runCatching { tempFile.delete() }
+                if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                    onMotionTriggered(fallbackJpeg, motionPercent)
+                } else {
+                    onError("Camera capture timed out.")
                 }
+                motionDetector.reset()
+                captureInFlight.set(false)
+            }
+        }
+        mainHandler.postDelayed(watchdogRunnable, 4_500L)
 
-                override fun onError(exception: ImageCaptureException) {
+        mainExecutor.execute {
+            runCatching {
+                capture.flashMode = if (settings.deterrentFlashEnabled) {
+                    ImageCapture.FLASH_MODE_ON
+                } else {
+                    ImageCapture.FLASH_MODE_OFF
+                }
+                val outputOptions = ImageCapture.OutputFileOptions.Builder(tempFile).build()
+                capture.takePicture(
+                    outputOptions,
+                    captureExecutor,
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            mainHandler.removeCallbacks(watchdogRunnable)
+                            if (!completed.compareAndSet(false, true)) {
+                                runCatching { tempFile.delete() }
+                                return
+                            }
+                            try {
+                                val bytes = if (tempFile.exists()) tempFile.readBytes() else ByteArray(0)
+                                val finalBytes = if (bytes.isNotEmpty()) bytes else fallbackJpeg
+                                if (finalBytes != null && finalBytes.isNotEmpty()) {
+                                    onMotionTriggered(finalBytes, motionPercent)
+                                } else {
+                                    onError("Captured snapshot was empty.")
+                                }
+                            } catch (exc: Exception) {
+                                if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                                    onMotionTriggered(fallbackJpeg, motionPercent)
+                                } else {
+                                    onError("Capture read error: ${exc.message}")
+                                }
+                            } finally {
+                                runCatching { tempFile.delete() }
+                                motionDetector.reset()
+                                captureInFlight.set(false)
+                            }
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            mainHandler.removeCallbacks(watchdogRunnable)
+                            if (!completed.compareAndSet(false, true)) {
+                                runCatching { tempFile.delete() }
+                                return
+                            }
+                            runCatching { tempFile.delete() }
+                            if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                                onMotionTriggered(fallbackJpeg, motionPercent)
+                            } else {
+                                onError("Snapshot capture failed: ${exception.message}")
+                            }
+                            motionDetector.reset()
+                            captureInFlight.set(false)
+                        }
+                    }
+                )
+            }.onFailure { exc ->
+                mainHandler.removeCallbacks(watchdogRunnable)
+                if (completed.compareAndSet(false, true)) {
                     runCatching { tempFile.delete() }
+                    if (fallbackJpeg != null && fallbackJpeg.isNotEmpty()) {
+                        onMotionTriggered(fallbackJpeg, motionPercent)
+                    } else {
+                        onError("Snapshot invoke failed: ${exc.message}")
+                    }
                     motionDetector.reset()
                     captureInFlight.set(false)
-                    onError("Snapshot capture failed: ${exception.message}")
                 }
             }
-        )
+        }
     }
 
     fun shutdown() {
         isArmed = false
+        mainHandler.removeCallbacksAndMessages(null)
         cameraProvider?.unbindAll()
         runCatching { shutterSound.release() }
         analysisExecutor.shutdownNow()

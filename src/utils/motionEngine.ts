@@ -150,6 +150,7 @@ export class WebMotionDetector {
   private lastAnalyzedMs = 0;
   private lastTriggeredMs = -1_000_000;
   private consecutiveFrames = 0;
+  private staticObjectFramesCount = 0;
   private activeSequenceOriginLabel: string | null = null;
   private lastOriginZoneSeenMs = 0;
 
@@ -166,6 +167,7 @@ export class WebMotionDetector {
     this.backgroundLuma = null;
     this.lastAnalyzedMs = 0;
     this.consecutiveFrames = 0;
+    this.staticObjectFramesCount = 0;
     this.activeSequenceOriginLabel = null;
     this.lastOriginZoneSeenMs = 0;
   }
@@ -209,6 +211,7 @@ export class WebMotionDetector {
       this.prevLuma = curLuma;
       this.backgroundLuma = Float32Array.from(curLuma);
       this.consecutiveFrames = 0;
+      this.staticObjectFramesCount = 0;
       this.activeSequenceOriginLabel = null;
       this.lastOriginZoneSeenMs = 0;
       return {
@@ -268,6 +271,7 @@ export class WebMotionDetector {
           this.backgroundLuma[i] = Math.max(0, Math.min(255, this.backgroundLuma[i] + meanSignedDelta));
         }
         this.consecutiveFrames = 0;
+        this.staticObjectFramesCount = 0;
         this.activeSequenceOriginLabel = null;
         this.lastOriginZoneSeenMs = 0;
         return {
@@ -379,10 +383,10 @@ export class WebMotionDetector {
     }
 
     // 4.5 Temporal Frame-to-Frame Motion Verification
-    const temporalThreshold = Math.max(8, Math.floor(this.pixelLumaDeltaThreshold * 0.6));
+    const temporalThreshold = Math.max(5, Math.floor(this.pixelLumaDeltaThreshold * 0.35));
     let hasTemporalMotion = false;
     if (objectPixelCount > 0) {
-      const minTemporalPixels = Math.min(10, Math.max(3, Math.floor(pixelCount * 0.00025)));
+      const minTemporalPixels = Math.min(5, Math.max(2, Math.floor(pixelCount * 0.0001)));
       const is2D = width * height === pixelCount && height > 1;
       let temporalActiveCount = 0;
 
@@ -428,6 +432,12 @@ export class WebMotionDetector {
         }
       }
       hasTemporalMotion = temporalActiveCount >= minTemporalPixels;
+    }
+
+    if (objectPixelCount > 0 && !hasTemporalMotion) {
+      this.staticObjectFramesCount++;
+    } else {
+      this.staticObjectFramesCount = 0;
     }
 
     if (
@@ -486,11 +496,13 @@ export class WebMotionDetector {
           ? 0.35
           : !rawMask[i]
             ? 0.08
-            : !hasTemporalMotion
+            : !hasTemporalMotion && this.staticObjectFramesCount >= 2
               ? 0.25
-              : !isSignificantMotion
-                ? 0.06
-                : 0.015;
+              : !hasTemporalMotion
+                ? 0.05
+                : !isSignificantMotion
+                  ? 0.06
+                  : 0.015;
       bg[i] = bg[i] + alpha * (curLuma[i] - bg[i]);
     }
 
@@ -519,6 +531,7 @@ export class WebMotionDetector {
       if (!previewOnly && readyToTrigger) {
         this.lastTriggeredMs = nowMs;
         this.consecutiveFrames = 0;
+        this.staticObjectFramesCount = 0;
         this.activeSequenceOriginLabel = null;
         this.lastOriginZoneSeenMs = 0;
         return {
@@ -532,7 +545,7 @@ export class WebMotionDetector {
       }
     } else {
       this.consecutiveFrames = 0;
-      if (!hasTemporalMotion) {
+      if (!hasTemporalMotion && this.staticObjectFramesCount >= 2) {
         this.activeSequenceOriginLabel = null;
         this.lastOriginZoneSeenMs = 0;
       }
