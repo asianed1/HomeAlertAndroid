@@ -1,10 +1,14 @@
 package com.homealert.android.ui.screens
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,11 +38,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +60,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.homealert.android.data.model.DeliveryTier
 import com.homealert.android.data.model.SnapshotEntry
+import com.homealert.android.ui.HomeAlertViewModel
 import com.homealert.android.ui.theme.ArmedEmerald
 import com.homealert.android.ui.theme.CardContainer
 import com.homealert.android.ui.theme.FailoverAmber
@@ -67,10 +74,33 @@ import java.util.Locale
 @Composable
 fun GalleryScreen(
     snapshots: List<SnapshotEntry>,
+    pendingDeleteConsent: HomeAlertViewModel.PendingDeleteConsent?,
+    onDeleteConsentHandled: (SnapshotEntry, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onDeleteSnapshot: (SnapshotEntry) -> Unit
 ) {
     var selectedSnapshot by remember { mutableStateOf<SnapshotEntry?>(null) }
+
+    val currentPendingConsent by rememberUpdatedState(pendingDeleteConsent)
+    val deleteConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        currentPendingConsent?.let { consent ->
+            onDeleteConsentHandled(consent.entry, result.resultCode == Activity.RESULT_OK)
+        }
+    }
+
+    LaunchedEffect(pendingDeleteConsent) {
+        pendingDeleteConsent?.let { consent ->
+            runCatching {
+                deleteConsentLauncher.launch(
+                    IntentSenderRequest.Builder(consent.intentSender).build()
+                )
+            }.onFailure {
+                onDeleteConsentHandled(consent.entry, false)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -159,16 +189,15 @@ private fun SnapshotCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = CardContainer),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpen() }
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(4f / 3f)
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .clickable { onOpen() },
                 contentAlignment = Alignment.Center
             ) {
                 bitmap?.let {

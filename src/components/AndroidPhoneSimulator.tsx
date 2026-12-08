@@ -711,7 +711,7 @@ export const AndroidPhoneSimulator: React.FC<Props> = ({
                   </div>
                   <input
                     type="range"
-                    min={1}
+                    min={0.5}
                     max={25}
                     step={0.5}
                     value={settings.sensitivityPercent}

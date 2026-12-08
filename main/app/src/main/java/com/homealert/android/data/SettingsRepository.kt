@@ -31,10 +31,23 @@ class SettingsRepository(context: Context) {
         val networkModeName = prefs.getString("network_mode", NetworkMode.SMART_AUTO_FAILOVER.name)
         val channelName = prefs.getString("alert_channel", AlertChannel.TELEGRAM.name)
         val zoneLayoutName = prefs.getString("zone_layout", ZoneLayout.FOUR_ZONES.name)
+
+        var sensitivity = prefs.getFloat("sensitivity_percent", 1.5f)
+        var lumaDelta = prefs.getInt("luma_delta_threshold", 16)
+        if (!prefs.getBoolean("prefs_v2_sensitivity_migrated", false)) {
+            if (sensitivity >= 4.9f) sensitivity = 1.5f
+            if (lumaDelta >= 20) lumaDelta = 16
+            prefs.edit()
+                .putFloat("sensitivity_percent", sensitivity)
+                .putInt("luma_delta_threshold", lumaDelta)
+                .putBoolean("prefs_v2_sensitivity_migrated", true)
+                .apply()
+        }
+
         return AppSettings(
             cameraLabel = prefs.getString("camera_label", "Front Hallway") ?: "Front Hallway",
-            sensitivityPercent = prefs.getFloat("sensitivity_percent", 5.0f),
-            lumaDeltaThreshold = prefs.getInt("luma_delta_threshold", 26),
+            sensitivityPercent = sensitivity,
+            lumaDeltaThreshold = lumaDelta,
             cooldownSeconds = prefs.getInt("cooldown_seconds", 20),
             exitDelayEnabled = prefs.getBoolean("exit_delay_enabled", true),
             exitDelaySeconds = prefs.getInt("exit_delay_seconds", 15),

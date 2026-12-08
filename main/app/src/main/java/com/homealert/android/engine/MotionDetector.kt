@@ -14,15 +14,15 @@ import kotlin.math.abs
  *    paired with 2-frame debounce, 4/6-Zone dual-line hysteresis guardbands, and configurable cooldown.
  */
 class MotionDetector(
-    private val minFrameIntervalMs: Long = 200L, // ~5 FPS catches quick crossings & hand waves cleanly
+    private val minFrameIntervalMs: Long = 160L, // ~6 FPS catches quick finger/hand waves cleanly
     private val requiredConsecutiveFrames: Int = 2,
     private val globalShiftDominanceRatio: Float = 0.88f,
-    private val globalShiftMinMeanDelta: Float = 15.0f,
+    private val globalShiftMinMeanDelta: Float = 18.0f,
     private val halfGuardband: Float = 0.03f // ~6% wide dual-line border guardband
 ) {
     data class Config(
-        val sensitivityAreaPercent: Float = 5.0f,
-        val pixelLumaDeltaThreshold: Int = 20,
+        val sensitivityAreaPercent: Float = 1.5f,
+        val pixelLumaDeltaThreshold: Int = 16,
         val cooldownSeconds: Int = 20,
         val requireRegionCrossing: Boolean = false,
         val zoneLayout: ZoneLayout = ZoneLayout.FOUR_ZONES
@@ -247,7 +247,7 @@ class MotionDetector(
         }
 
         // 4. Connected-Component Clustering (8-connected BFS) to isolate the primary moving object
-        val minClusterPixels = (totalPixels * 0.003f).toInt().coerceAtLeast(3)
+        val minClusterPixels = (totalPixels * 0.001f).toInt().coerceAtLeast(3)
         val clusters = extractConnectedBlobs(cleanMask, width, height, totalPixels, minClusterPixels)
 
         var objectPixelCount = 0
@@ -283,6 +283,73 @@ class MotionDetector(
             }
         }
 
+        // 4.5 Temporal Frame-to-Frame Motion Verification:
+        // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes.
+        val temporalThreshold = maxOf(8, (deltaThreshold * 0.6f).toInt())
+        val hasTemporalMotion = if (objectPixelCount > 0) {
+            val minTemporalPixels = (totalPixels * 0.00025f).toInt().coerceIn(3, 10)
+            val is2D = width * height == totalPixels && height > 1
+            var temporalActiveCount = 0
+
+            if (is2D) {
+                val padMinX = (minX - 2).coerceAtLeast(0)
+                val padMaxX = (maxX + 2).coerceAtMost(width - 1)
+                val padMinY = (minY - 2).coerceAtLeast(0)
+                val padMaxY = (maxY + 2).coerceAtMost(height - 1)
+
+                for (y in padMinY..padMaxY) {
+                    val rowBase = y * width
+                    for (x in padMinX..padMaxX) {
+                        val idx = rowBase + x
+                        val curVal = lumaSamples[idx].toInt() and 0xFF
+                        val oldVal = prev[idx].toInt() and 0xFF
+                        if (abs(curVal - oldVal) >= temporalThreshold) {
+                            var hasNeighbor = false
+                            val nyMin = (y - 1).coerceAtLeast(0)
+                            val nyMax = (y + 1).coerceAtMost(height - 1)
+                            val nxMin = (x - 1).coerceAtLeast(0)
+                            val nxMax = (x + 1).coerceAtMost(width - 1)
+                            neighborLoop@ for (ny in nyMin..nyMax) {
+                                val nRow = ny * width
+                                for (nx in nxMin..nxMax) {
+                                    val nIdx = nRow + nx
+                                    if (nIdx != idx) {
+                                        val nCur = lumaSamples[nIdx].toInt() and 0xFF
+                                        val nOld = prev[nIdx].toInt() and 0xFF
+                                        if (abs(nCur - nOld) >= temporalThreshold) {
+                                            hasNeighbor = true
+                                            break@neighborLoop
+                                        }
+                                    }
+                                }
+                            }
+                            if (hasNeighbor) temporalActiveCount++
+                        }
+                    }
+                }
+            } else {
+                val padMin = (minX - 2).coerceAtLeast(0)
+                val padMax = (maxX + 2).coerceAtMost(totalPixels - 1)
+                for (i in padMin..padMax) {
+                    val curVal = lumaSamples[i].toInt() and 0xFF
+                    val oldVal = prev[i].toInt() and 0xFF
+                    if (abs(curVal - oldVal) >= temporalThreshold) {
+                        val leftOk = i > 0 && abs(
+                            (lumaSamples[i - 1].toInt() and 0xFF) - (prev[i - 1].toInt() and 0xFF)
+                        ) >= temporalThreshold
+                        val rightOk = i + 1 < totalPixels && abs(
+                            (lumaSamples[i + 1].toInt() and 0xFF) - (prev[i + 1].toInt() and 0xFF)
+                        ) >= temporalThreshold
+                        if (leftOk || rightOk) temporalActiveCount++
+                    }
+                }
+            }
+
+            temporalActiveCount >= minTemporalPixels
+        } else {
+            false
+        }
+
         if (activeSequenceOriginLabel != null &&
             (timestampMs - lastOriginZoneSeenMs) > originMemoryWindowMs
         ) {
@@ -290,7 +357,7 @@ class MotionDetector(
             lastOriginZoneSeenMs = 0L
         }
 
-        val boundingBox = if (objectPixelCount > 0 && maxX >= minX && maxY >= minY) {
+        val boundingBox = if (objectPixelCount > 0 && hasTemporalMotion) {
             val cx = ((sumX.toFloat() / objectPixelCount.toFloat()) / width.toFloat().coerceAtLeast(1f))
                 .coerceIn(0f, 1f)
             val cy = ((sumY.toFloat() / objectPixelCount.toFloat()) / height.toFloat().coerceAtLeast(1f))
@@ -320,7 +387,11 @@ class MotionDetector(
             null
         }
 
-        val changedPercent = (objectPixelCount.toFloat() / totalPixels.toFloat()) * 100f
+        val changedPercent = if (hasTemporalMotion) {
+            (objectPixelCount.toFloat() / totalPixels.toFloat()) * 100f
+        } else {
+            0f
+        }
 
         val cooldownMs = config.cooldownSeconds * 1000L
         val elapsedSinceTrigger = timestampMs - lastTriggerTimestampMs
@@ -332,14 +403,15 @@ class MotionDetector(
 
         // 5. Selective Adaptive Background Model Update + Frame History Update
         previousLuma = lumaSamples.copyOf()
-        val isSignificantMotion = changedPercent >= config.sensitivityAreaPercent && boundingBox != null
+        val isSignificantMotion = hasTemporalMotion && changedPercent >= config.sensitivityAreaPercent && boundingBox != null
         for (i in 0 until totalPixels) {
             val cur = (lumaSamples[i].toInt() and 0xFF).toFloat()
             val alpha = when {
                 cooldownRemaining > 0 -> 0.35f
                 !rawMask[i] -> 0.08f
+                !hasTemporalMotion -> 0.25f // Rapidly absorb unmoving foreground artifacts
                 !isSignificantMotion -> 0.06f
-                else -> 0.015f // Hold slow movers / brief pauses against background
+                else -> 0.015f // Hold active movers against background
             }
             bg[i] = bg[i] + alpha * (cur - bg[i])
         }
@@ -348,7 +420,7 @@ class MotionDetector(
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
-        } else if (changedPercent >= config.sensitivityAreaPercent && boundingBox != null) {
+        } else if (isSignificantMotion && boundingBox != null) {
             val hadPriorZoneInWindow = activeSequenceOriginLabel != null
             if (!boundingBox.inGuardband) {
                 if (!hadPriorZoneInWindow) {
@@ -382,6 +454,10 @@ class MotionDetector(
             }
         } else {
             consecutiveMotionCount = 0
+            if (!hasTemporalMotion) {
+                activeSequenceOriginLabel = null
+                lastOriginZoneSeenMs = 0L
+            }
         }
 
         return AnalysisResult.Idle(
@@ -547,7 +623,7 @@ class MotionDetector(
             return SubsampledLumaFrame(rotated, outWidth, outHeight)
         }
 
-        fun extractSubsampledLuma(image: ImageProxy, sampleStep: Int = 4): SubsampledLumaFrame {
+        fun extractSubsampledLuma(image: ImageProxy, sampleStep: Int = 3): SubsampledLumaFrame {
             val yPlane = image.planes[0]
             val buffer = yPlane.buffer
             val rowStride = yPlane.rowStride

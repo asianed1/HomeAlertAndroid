@@ -207,11 +207,37 @@ class HomeAlertViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    data class PendingDeleteConsent(
+        val entry: SnapshotEntry,
+        val intentSender: android.content.IntentSender
+    )
+
+    private val _pendingDeleteConsent = MutableStateFlow<PendingDeleteConsent?>(null)
+    val pendingDeleteConsent: StateFlow<PendingDeleteConsent?> = _pendingDeleteConsent.asStateFlow()
+
     fun deleteSnapshot(entry: SnapshotEntry) {
         viewModelScope.launch {
-            if (mediaRepo.deleteSnapshot(entry)) {
-                refreshGallery()
+            when (val result = mediaRepo.deleteSnapshot(entry)) {
+                is com.homealert.android.data.MediaStoreRepository.DeleteResult.Deleted -> {
+                    _lastBannerMessage.value = "Snapshot deleted."
+                    refreshGallery()
+                }
+                is com.homealert.android.data.MediaStoreRepository.DeleteResult.RequiresConsent -> {
+                    _pendingDeleteConsent.value = PendingDeleteConsent(entry, result.intentSender)
+                }
+                is com.homealert.android.data.MediaStoreRepository.DeleteResult.Failed -> {
+                    _lastBannerMessage.value = result.reason
+                }
             }
+        }
+    }
+
+    fun onDeleteConsentHandled(entry: SnapshotEntry, approved: Boolean) {
+        _pendingDeleteConsent.value = null
+        if (approved) {
+            mediaRepo.cleanupDeletedMetadata(entry)
+            _lastBannerMessage.value = "Snapshot deleted."
+            refreshGallery()
         }
     }
 

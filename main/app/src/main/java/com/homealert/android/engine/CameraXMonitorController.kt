@@ -123,7 +123,7 @@ class CameraXMonitorController(
         try {
             val now = System.currentTimeMillis()
             val settings = currentSettings
-            val lumaFrame = MotionDetector.extractSubsampledLuma(imageProxy, sampleStep = 4)
+            val lumaFrame = MotionDetector.extractSubsampledLuma(imageProxy, sampleStep = 3)
             val result = motionDetector.analyzeFrame(
                 lumaSamples = lumaFrame.bytes,
                 timestampMs = now,

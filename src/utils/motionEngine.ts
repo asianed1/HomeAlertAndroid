@@ -153,11 +153,11 @@ export class WebMotionDetector {
   private activeSequenceOriginLabel: string | null = null;
   private lastOriginZoneSeenMs = 0;
 
-  private readonly minFrameIntervalMs = 200; // ~5 FPS catches quick crossings & hand waves cleanly
+  private readonly minFrameIntervalMs = 160; // ~6 FPS catches quick finger/hand waves cleanly
   private readonly requiredConsecutiveFrames = 2;
-  private readonly pixelLumaDeltaThreshold = 20;
+  private readonly pixelLumaDeltaThreshold = 16;
   private readonly globalShiftDominanceRatio = 0.88;
-  private readonly globalShiftMinMeanDelta = 15;
+  private readonly globalShiftMinMeanDelta = 18;
   private readonly originMemoryWindowMs = 4_000;
   private readonly halfGuardband = 0.03;
 
@@ -340,7 +340,7 @@ export class WebMotionDetector {
     }
 
     // 4. Connected-component object clustering + proximity merging
-    const minClusterPixels = Math.max(3, Math.floor(pixelCount * 0.003));
+    const minClusterPixels = Math.max(3, Math.floor(pixelCount * 0.001));
     const clusters = extractConnectedBlobs(cleanMask, width, height, pixelCount, minClusterPixels);
 
     let objectPixelCount = 0;
@@ -378,6 +378,58 @@ export class WebMotionDetector {
       }
     }
 
+    // 4.5 Temporal Frame-to-Frame Motion Verification
+    const temporalThreshold = Math.max(8, Math.floor(this.pixelLumaDeltaThreshold * 0.6));
+    let hasTemporalMotion = false;
+    if (objectPixelCount > 0) {
+      const minTemporalPixels = Math.min(10, Math.max(3, Math.floor(pixelCount * 0.00025)));
+      const is2D = width * height === pixelCount && height > 1;
+      let temporalActiveCount = 0;
+
+      if (is2D) {
+        const padMinX = Math.max(0, minX - 2);
+        const padMaxX = Math.min(width - 1, maxX + 2);
+        const padMinY = Math.max(0, minY - 2);
+        const padMaxY = Math.min(height - 1, maxY + 2);
+        for (let y = padMinY; y <= padMaxY; y++) {
+          const rowBase = y * width;
+          for (let x = padMinX; x <= padMaxX; x++) {
+            const idx = rowBase + x;
+            if (Math.abs(curLuma[idx] - this.prevLuma[idx]) >= temporalThreshold) {
+              let hasNeighbor = false;
+              const nyMin = Math.max(0, y - 1);
+              const nyMax = Math.min(height - 1, y + 1);
+              const nxMin = Math.max(0, x - 1);
+              const nxMax = Math.min(width - 1, x + 1);
+              for (let ny = nyMin; ny <= nyMax && !hasNeighbor; ny++) {
+                const nRow = ny * width;
+                for (let nx = nxMin; nx <= nxMax; nx++) {
+                  const nIdx = nRow + nx;
+                  if (nIdx !== idx && Math.abs(curLuma[nIdx] - this.prevLuma[nIdx]) >= temporalThreshold) {
+                    hasNeighbor = true;
+                    break;
+                  }
+                }
+              }
+              if (hasNeighbor) temporalActiveCount++;
+            }
+          }
+        }
+      } else {
+        const padMin = Math.max(0, minX - 2);
+        const padMax = Math.min(pixelCount - 1, maxX + 2);
+        for (let i = padMin; i <= padMax; i++) {
+          if (Math.abs(curLuma[i] - this.prevLuma[i]) >= temporalThreshold) {
+            const leftOk = i > 0 && Math.abs(curLuma[i - 1] - this.prevLuma[i - 1]) >= temporalThreshold;
+            const rightOk =
+              i + 1 < pixelCount && Math.abs(curLuma[i + 1] - this.prevLuma[i + 1]) >= temporalThreshold;
+            if (leftOk || rightOk) temporalActiveCount++;
+          }
+        }
+      }
+      hasTemporalMotion = temporalActiveCount >= minTemporalPixels;
+    }
+
     if (
       this.activeSequenceOriginLabel &&
       nowMs - this.lastOriginZoneSeenMs > this.originMemoryWindowMs
@@ -387,7 +439,7 @@ export class WebMotionDetector {
     }
 
     let boundingBox: MotionBoundingBox | null = null;
-    if (objectPixelCount > 0 && maxX >= minX && maxY >= minY) {
+    if (objectPixelCount > 0 && hasTemporalMotion) {
       const centroidX = Math.max(0, Math.min(1, sumX / objectPixelCount / Math.max(1, width)));
       const centroidY = Math.max(0, Math.min(1, sumY / objectPixelCount / Math.max(1, height)));
       const resolvedZone = resolveZoneWithHysteresis(
@@ -417,7 +469,7 @@ export class WebMotionDetector {
       };
     }
 
-    const changedAreaPercent = (objectPixelCount / pixelCount) * 100;
+    const changedAreaPercent = hasTemporalMotion ? (objectPixelCount / pixelCount) * 100 : 0;
 
     const cooldownMs = cooldownSeconds * 1000;
     const elapsed = nowMs - this.lastTriggeredMs;
@@ -426,16 +478,19 @@ export class WebMotionDetector {
 
     // 5. Selective Adaptive Background update
     this.prevLuma = curLuma;
-    const isSignificantMotion = changedAreaPercent >= sensitivityPercent && boundingBox !== null;
+    const isSignificantMotion =
+      hasTemporalMotion && changedAreaPercent >= sensitivityPercent && boundingBox !== null;
     for (let i = 0; i < pixelCount; i++) {
       const alpha =
         cooldownRemainingSeconds > 0
           ? 0.35
           : !rawMask[i]
             ? 0.08
-            : !isSignificantMotion
-              ? 0.06
-              : 0.015;
+            : !hasTemporalMotion
+              ? 0.25
+              : !isSignificantMotion
+                ? 0.06
+                : 0.015;
       bg[i] = bg[i] + alpha * (curLuma[i] - bg[i]);
     }
 
@@ -477,6 +532,10 @@ export class WebMotionDetector {
       }
     } else {
       this.consecutiveFrames = 0;
+      if (!hasTemporalMotion) {
+        this.activeSequenceOriginLabel = null;
+        this.lastOriginZoneSeenMs = 0;
+      }
     }
 
     return {

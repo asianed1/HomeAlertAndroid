@@ -243,11 +243,51 @@ class MediaStoreRepository(
         results
     }
 
-    suspend fun deleteSnapshot(entry: SnapshotEntry): Boolean = withContext(Dispatchers.IO) {
-        val deletedRows = runCatching { resolver.delete(entry.uri, null, null) }.getOrDefault(0)
-        if (deletedRows > 0) {
-            settingsRepository.removeDeliveryMetadata(entry.displayName)
+    sealed interface DeleteResult {
+        data object Deleted : DeleteResult()
+        data class RequiresConsent(val intentSender: android.content.IntentSender) : DeleteResult()
+        data class Failed(val reason: String) : DeleteResult()
+    }
+
+    suspend fun deleteSnapshot(entry: SnapshotEntry): DeleteResult = withContext(Dispatchers.IO) {
+        try {
+            val deletedRows = resolver.delete(entry.uri, null, null)
+            if (deletedRows > 0) {
+                settingsRepository.removeDeliveryMetadata(entry.displayName)
+                DeleteResult.Deleted
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val pendingIntent = MediaStore.createDeleteRequest(resolver, listOf(entry.uri))
+                    DeleteResult.RequiresConsent(pendingIntent.intentSender)
+                }.getOrElse {
+                    // Entry may already be removed externally
+                    settingsRepository.removeDeliveryMetadata(entry.displayName)
+                    DeleteResult.Deleted
+                }
+            } else {
+                DeleteResult.Failed("Unable to delete snapshot from MediaStore.")
+            }
+        } catch (securityEx: SecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val pendingIntent = MediaStore.createDeleteRequest(resolver, listOf(entry.uri))
+                    DeleteResult.RequiresConsent(pendingIntent.intentSender)
+                }.getOrElse { err ->
+                    DeleteResult.Failed(err.message ?: "Delete permission denied.")
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                securityEx is android.app.RecoverableSecurityException
+            ) {
+                DeleteResult.RequiresConsent(securityEx.userAction.actionIntent.intentSender)
+            } else {
+                DeleteResult.Failed(securityEx.message ?: "Delete permission denied.")
+            }
+        } catch (err: Exception) {
+            DeleteResult.Failed(err.message ?: "Failed to delete snapshot.")
         }
-        deletedRows > 0
+    }
+
+    fun cleanupDeletedMetadata(entry: SnapshotEntry) {
+        settingsRepository.removeDeliveryMetadata(entry.displayName)
     }
 }

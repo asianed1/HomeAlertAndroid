@@ -244,20 +244,61 @@ class MotionDetectorTest {
     }
 
     @Test
-    fun slowOrPausedIntruderPersistsInAdaptiveBackgroundModel() {
-        val detector = MotionDetector(minFrameIntervalMs = 200L, requiredConsecutiveFrames = 2)
-        val config = MotionDetector.Config(sensitivityAreaPercent = 5f, pixelLumaDeltaThreshold = 25, cooldownSeconds = 20)
+    fun slowMovingIntruderTriggersReliably() {
+        val detector = MotionDetector(minFrameIntervalMs = 160L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 5f, pixelLumaDeltaThreshold = 20, cooldownSeconds = 20)
         val w = 30
         val h = 20
         val bg = solidFrame(w * h, 50)
-        // Intruder enters and pauses in exact same pixels across consecutive frames
-        val pausedPerson = frameWith2DBox(w, h, 50, 20..25, 4..11, 170)
+        // Intruder moves slowly (1px per frame -> 16 edge pixels changed between frames)
+        val slowPos1 = frameWith2DBox(w, h, 50, 20..25, 4..11, 170)
+        val slowPos2 = frameWith2DBox(w, h, 50, 21..26, 4..11, 170)
 
         detector.analyzeFrame(bg, 1_000L, config, w, h)
-        val f1 = detector.analyzeFrame(pausedPerson, 1_300L, config, w, h)
+        val f1 = detector.analyzeFrame(slowPos1, 1_250L, config, w, h)
         assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
-        // Second identical frame of slow/paused person still triggers instead of vanishing!
-        val f2 = detector.analyzeFrame(pausedPerson, 1_600L, config, w, h)
+        val f2 = detector.analyzeFrame(slowPos2, 1_500L, config, w, h)
+        assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
+    }
+
+    @Test
+    fun stationaryObjectNeverTriggersFalseSnapshot() {
+        val detector = MotionDetector(minFrameIntervalMs = 160L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 1.5f, pixelLumaDeltaThreshold = 16, cooldownSeconds = 20)
+        val w = 30
+        val h = 20
+        val bg = solidFrame(w * h, 50)
+        // A static object (e.g., chair or settled mug) appears relative to an unsettled baseline and never moves afterward
+        val staticObject = frameWith2DBox(w, h, 50, 18..25, 4..12, 170)
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val f1 = detector.analyzeFrame(staticObject, 1_250L, config, w, h)
+        assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
+
+        val f2 = detector.analyzeFrame(staticObject, 1_500L, config, w, h)
+        assertTrue(f2 is MotionDetector.AnalysisResult.Idle)
+        assertEquals(0, (f2 as MotionDetector.AnalysisResult.Idle).consecutiveFrames)
+
+        val f3 = detector.analyzeFrame(staticObject, 1_750L, config, w, h)
+        assertTrue(f3 is MotionDetector.AnalysisResult.Idle)
+    }
+
+    @Test
+    fun smallMovingFingerTriggersAtDefaultSensitivity() {
+        val detector = MotionDetector(minFrameIntervalMs = 160L, requiredConsecutiveFrames = 2)
+        val config = MotionDetector.Config() // default: 1.5% area, 16 luma delta
+        val w = 30
+        val h = 20 // 600 px; 1.5% = 9 px
+        val bg = solidFrame(w * h, 100)
+        // Small moving finger (~2% of frame: 2x6 = 12 px) waves across FOV
+        val finger1 = frameWith2DBox(w, h, 100, 12..13, 6..11, 145)
+        val finger2 = frameWith2DBox(w, h, 100, 14..15, 6..11, 145)
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val f1 = detector.analyzeFrame(finger1, 1_200L, config, w, h)
+        assertTrue(f1 is MotionDetector.AnalysisResult.Idle)
+
+        val f2 = detector.analyzeFrame(finger2, 1_400L, config, w, h)
         assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
     }
 

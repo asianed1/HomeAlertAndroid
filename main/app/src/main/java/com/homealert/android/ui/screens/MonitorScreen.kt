@@ -353,7 +353,7 @@ fun MonitorScreen(
                         onValueChange = { value ->
                             onUpdateSettings { it.copy(sensitivityPercent = (value * 2f).roundToInt() / 2f) }
                         },
-                        valueRange = 1.0f..25.0f
+                        valueRange = 0.5f..25.0f
                     )
                 }
 

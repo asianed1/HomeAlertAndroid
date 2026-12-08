@@ -62,6 +62,7 @@ fun HomeAlertApp(
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsState()
     val diagnosticRunning by viewModel.diagnosticRunning.collectAsState()
     val lastBanner by viewModel.lastBannerMessage.collectAsState()
+    val pendingDeleteConsent by viewModel.pendingDeleteConsent.collectAsState()
 
     var currentTab by remember { mutableStateOf(HomeAlertTab.MONITOR) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -134,6 +135,8 @@ fun HomeAlertApp(
 
                     HomeAlertTab.GALLERY -> GalleryScreen(
                         snapshots = snapshots,
+                        pendingDeleteConsent = pendingDeleteConsent,
+                        onDeleteConsentHandled = viewModel::onDeleteConsentHandled,
                         onRefresh = viewModel::refreshGallery,
                         onDeleteSnapshot = viewModel::deleteSnapshot
                     )
