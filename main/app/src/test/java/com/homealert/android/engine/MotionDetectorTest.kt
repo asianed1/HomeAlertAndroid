@@ -374,4 +374,26 @@ class MotionDetectorTest {
         val f2 = detector.analyzeFrame(largeHand2, 1_500L, config, w, h)
         assertTrue(f2 is MotionDetector.AnalysisResult.Triggered)
     }
+
+    @Test
+    fun perQuadrantHistogramDetectsFragmentedMotionWithinSingleQuadrant() {
+        val detector = MotionDetector(minFrameIntervalMs = 100L, requiredConsecutiveFrames = 1)
+        val config = MotionDetector.Config(sensitivityAreaPercent = 0.4f, pixelLumaDeltaThreshold = 9, cooldownSeconds = 20)
+        val w = 30
+        val h = 20 // 600 px total, 150 px in Top-Left
+        val bg = solidFrame(w * h, 100)
+
+        // Scattered 1px dots (2x5 checkerboard = 10 non-contiguous pixels = 1.67% of frame, ~6.7% of Top-Left)
+        // Individual isolated pixels get erased by 3x3 despeckling, yet Top-Left quadrant histogram catches them!
+        val fragmented = bg.copyOf()
+        for (y in 2..8 step 2) {
+            for (x in 2..10 step 2) {
+                fragmented[y * w + x] = 160.toByte()
+            }
+        }
+
+        detector.analyzeFrame(bg, 1_000L, config, w, h)
+        val res = detector.analyzeFrame(fragmented, 1_200L, config, w, h)
+        assertTrue(res is MotionDetector.AnalysisResult.Triggered)
+    }
 }

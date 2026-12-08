@@ -305,14 +305,22 @@ fun MonitorScreen(
                             box.zoneLabel
                         }
                     } ?: "Ready"
-                    val modeTag = if (monitoringState == MonitoringState.ARMED) "ARMED" else "SETUP"
+                    val modeTag = if (monitoringState == MonitoringState.ARMED) {
+                        if (settings.requireRegionCrossing) "ARMED [Cross]" else "ARMED"
+                    } else {
+                        "PREVIEW (Tap Start)"
+                    }
                     Text(
                         text = if (telemetry.globalExposureSuppressed) {
                             "$modeTag • Exposure Shift Filtered"
                         } else {
                             "$modeTag • Motion: $deltaText • $zoneInfo"
                         },
-                        color = if (telemetry.globalExposureSuppressed) FailoverAmber else ArmedEmerald,
+                        color = when {
+                            telemetry.globalExposureSuppressed -> FailoverAmber
+                            monitoringState == MonitoringState.ARMED -> ArmedEmerald
+                            else -> Color(0xFF38BDF8)
+                        },
                         style = MaterialTheme.typography.labelSmall
                     )
                     Text(
@@ -361,11 +369,11 @@ fun MonitorScreen(
                         )
                     }
                     Slider(
-                        value = settings.sensitivityPercent.coerceIn(0.2f, 15.0f),
+                        value = settings.sensitivityPercent.coerceIn(0.1f, 15.0f),
                         onValueChange = { value ->
-                            onUpdateSettings { it.copy(sensitivityPercent = (value * 5f).roundToInt() / 5f) }
+                            onUpdateSettings { it.copy(sensitivityPercent = (value * 10f).roundToInt() / 10f) }
                         },
-                        valueRange = 0.2f..15.0f
+                        valueRange = 0.1f..15.0f
                     )
                 }
 

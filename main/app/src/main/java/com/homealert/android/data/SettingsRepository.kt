@@ -32,15 +32,15 @@ class SettingsRepository(context: Context) {
         val channelName = prefs.getString("alert_channel", AlertChannel.TELEGRAM.name)
         val zoneLayoutName = prefs.getString("zone_layout", ZoneLayout.FOUR_ZONES.name)
 
-        var sensitivity = prefs.getFloat("sensitivity_percent", 0.6f)
+        var sensitivity = prefs.getFloat("sensitivity_percent", 0.4f)
         var lumaDelta = prefs.getInt("luma_delta_threshold", 9)
-        if (!prefs.getBoolean("prefs_v4_calibrated", false)) {
-            if (sensitivity in 1.4f..5.5f) sensitivity = 0.6f
-            if (lumaDelta >= 11) lumaDelta = 9
+        if (!prefs.getBoolean("prefs_v5_calibrated", false)) {
+            if (sensitivity in 0.55f..5.5f) sensitivity = 0.4f
+            if (lumaDelta >= 10) lumaDelta = 9
             prefs.edit()
                 .putFloat("sensitivity_percent", sensitivity)
                 .putInt("luma_delta_threshold", lumaDelta)
-                .putBoolean("prefs_v4_calibrated", true)
+                .putBoolean("prefs_v5_calibrated", true)
                 .apply()
         }
 

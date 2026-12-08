@@ -3,6 +3,7 @@ package com.homealert.android.engine
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
 import android.media.MediaActionSound
 import android.os.Handler
@@ -260,7 +261,9 @@ class CameraXMonitorController(
     }
 
     private fun extractFallbackJpeg(imageProxy: ImageProxy): ByteArray? = runCatching {
-        val raw = imageProxy.toBitmap()
+        val raw = runCatching { imageProxy.toBitmap() }.getOrElse {
+            yPlaneToGrayscaleBitmap(imageProxy)
+        }
         val deg = imageProxy.imageInfo.rotationDegrees.toFloat()
         val rotated = if (deg != 0f) {
             val matrix = Matrix().apply { postRotate(deg) }
@@ -275,6 +278,27 @@ class CameraXMonitorController(
         rotated.recycle()
         baos.toByteArray()
     }.getOrNull()
+
+    private fun yPlaneToGrayscaleBitmap(image: ImageProxy): Bitmap {
+        val yPlane = image.planes[0]
+        val buffer = yPlane.buffer
+        val rowStride = yPlane.rowStride
+        val pixelStride = yPlane.pixelStride
+        val width = image.width
+        val height = image.height
+        val pixels = IntArray(width * height)
+        buffer.rewind()
+        for (y in 0 until height) {
+            val rowBase = y * rowStride
+            val dstBase = y * width
+            for (x in 0 until width) {
+                val idx = rowBase + x * pixelStride
+                val yVal = if (idx < buffer.limit()) (buffer.get(idx).toInt() and 0xFF) else 0
+                pixels[dstBase + x] = Color.rgb(yVal, yVal, yVal)
+            }
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
 
     private fun computeFps(nowMs: Long): Float {
         val prev = lastFrameTickMs

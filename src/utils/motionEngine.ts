@@ -64,6 +64,12 @@ interface BlobStats {
   sumY: number;
 }
 
+interface QuadrantHistogramMetric {
+  totalChangedPercent: number;
+  dominantZoneIndex: number;
+  dominantZoneShiftFraction: number;
+}
+
 function extractConnectedBlobs(
   mask: Uint8Array,
   width: number,
@@ -140,6 +146,76 @@ function extractConnectedBlobs(
   return blobs;
 }
 
+function computeQuadrantHistogramMetric(
+  curLuma: Uint8Array,
+  bg: Float32Array,
+  illuminationBias: number,
+  width: number,
+  height: number,
+  totalPixels: number,
+  layout: ZoneLayout
+): QuadrantHistogramMetric {
+  const cols = layout === 'SIX_ZONES' ? 3 : 2;
+  const rows = 2;
+  const zoneCount = cols * rows;
+  const bins = 32;
+  const curHist = new Float32Array(zoneCount * bins);
+  const bgHist = new Float32Array(zoneCount * bins);
+  const zoneCounts = new Int32Array(zoneCount);
+  const is2D = width * height === totalPixels && height > 1;
+
+  for (let i = 0; i < totalPixels; i++) {
+    const x = i % width;
+    const y = is2D ? Math.floor(i / width) : 0;
+    const colIdx = Math.max(0, Math.min(cols - 1, Math.floor((x * cols) / width)));
+    const rowIdx = is2D ? Math.max(0, Math.min(rows - 1, Math.floor((y * rows) / height))) : 0;
+    const z = rowIdx * cols + colIdx;
+    const zBase = z * bins;
+    zoneCounts[z]++;
+
+    const curAdj = Math.max(0, Math.min(255, curLuma[i] - illuminationBias));
+    const cPos = Math.max(0, Math.min(30.9999, (curAdj - 4) / 8));
+    const cBin = Math.floor(cPos);
+    const cFrac = cPos - cBin;
+    curHist[zBase + cBin] += 1 - cFrac;
+    curHist[zBase + cBin + 1] += cFrac;
+
+    const bgVal = Math.max(0, Math.min(255, bg[i]));
+    const bPos = Math.max(0, Math.min(30.9999, (bgVal - 4) / 8));
+    const bBin = Math.floor(bPos);
+    const bFrac = bPos - bBin;
+    bgHist[zBase + bBin] += 1 - bFrac;
+    bgHist[zBase + bBin + 1] += bFrac;
+  }
+
+  let totalChangedPercent = 0;
+  let dominantZoneIndex = 0;
+  let dominantZoneShiftFraction = 0;
+
+  for (let z = 0; z < zoneCount; z++) {
+    const count = zoneCounts[z];
+    if (count <= 0) continue;
+    const zBase = z * bins;
+    let l1 = 0;
+    for (let b = 0; b < bins; b++) {
+      l1 += Math.abs(curHist[zBase + b] - bgHist[zBase + b]);
+    }
+    const rawShift = Math.max(0, Math.min(1, (0.5 * l1) / count));
+    const effectiveShift = Math.max(0, rawShift - 0.008);
+    totalChangedPercent += (count / totalPixels) * effectiveShift * 100;
+    if (effectiveShift > dominantZoneShiftFraction) {
+      dominantZoneShiftFraction = effectiveShift;
+      dominantZoneIndex = z;
+    }
+  }
+
+  return {
+    totalChangedPercent,
+    dominantZoneIndex,
+    dominantZoneShiftFraction,
+  };
+}
+
 /**
  * TypeScript mirror of MotionDetector.kt (4-Stage Adaptive CV Engine)
  * for real-time browser webcam / canvas evaluation.
@@ -154,8 +230,8 @@ export class WebMotionDetector {
   private activeSequenceOriginLabel: string | null = null;
   private lastOriginZoneSeenMs = 0;
 
-  private readonly minFrameIntervalMs = 160; // ~6 FPS catches quick finger/hand waves cleanly
-  private readonly requiredConsecutiveFrames = 2;
+  private readonly minFrameIntervalMs = 100; // ~10 FPS catches quick finger/hand waves reliably
+  private readonly requiredConsecutiveFrames = 1;
   private readonly pixelLumaDeltaThreshold = 9;
   private readonly globalShiftDominanceRatio = 0.88;
   private readonly globalShiftMinMeanDelta = 18;
@@ -382,15 +458,81 @@ export class WebMotionDetector {
       }
     }
 
+    // 4.2 Per-Quadrant Soft 32-Bin Brightness Histogram Change (immune to fragmentation)
+    const histMetric = computeQuadrantHistogramMetric(
+      curLuma,
+      bg,
+      illuminationBias,
+      width,
+      height,
+      pixelCount,
+      zoneLayout
+    );
+
+    let activeBoxPixelCount = objectPixelCount;
+    const is2DFrame = width * height === pixelCount && height > 1;
+    if (activeBoxPixelCount === 0 && histMetric.totalChangedPercent >= sensitivityPercent) {
+      const cols = zoneLayout === 'SIX_ZONES' ? 3 : 2;
+      const rows = 2;
+      const dCol = histMetric.dominantZoneIndex % cols;
+      const dRow = Math.floor(histMetric.dominantZoneIndex / cols);
+      const zMinX = Math.floor((dCol * width) / cols);
+      const zMaxX = Math.max(zMinX, Math.floor(((dCol + 1) * width) / cols) - 1);
+      const zMinY = is2DFrame ? Math.floor((dRow * height) / rows) : 0;
+      const zMaxY = is2DFrame ? Math.max(zMinY, Math.floor(((dRow + 1) * height) / rows) - 1) : 0;
+
+      const softThreshold = Math.max(5, this.pixelLumaDeltaThreshold * 0.65);
+      let softCount = 0;
+      let sMinX = width;
+      let sMinY = height;
+      let sMaxX = -1;
+      let sMaxY = -1;
+      let sSumX = 0;
+      let sSumY = 0;
+
+      for (let y = zMinY; y <= zMaxY; y++) {
+        const rowBase = y * width;
+        for (let x = zMinX; x <= zMaxX; x++) {
+          const idx = rowBase + x;
+          if (idx < pixelCount && Math.abs(rawBgDiff[idx] - illuminationBias) >= softThreshold) {
+            softCount++;
+            if (x < sMinX) sMinX = x;
+            if (x > sMaxX) sMaxX = x;
+            if (y < sMinY) sMinY = y;
+            if (y > sMaxY) sMaxY = y;
+            sSumX += x;
+            sSumY += y;
+          }
+        }
+      }
+
+      if (softCount > 0) {
+        activeBoxPixelCount = softCount;
+        minX = sMinX;
+        minY = sMinY;
+        maxX = sMaxX;
+        maxY = sMaxY;
+        sumX = sSumX;
+        sumY = sSumY;
+      } else {
+        activeBoxPixelCount = 1;
+        minX = zMinX;
+        minY = zMinY;
+        maxX = zMaxX;
+        maxY = zMaxY;
+        sumX = Math.floor((zMinX + zMaxX) / 2);
+        sumY = Math.floor((zMinY + zMaxY) / 2);
+      }
+    }
+
     // 4.5 Temporal Frame-to-Frame Motion Verification
     const temporalThreshold = Math.max(3, Math.floor(this.pixelLumaDeltaThreshold * 0.25));
     let hasTemporalMotion = false;
-    if (objectPixelCount > 0) {
+    if (activeBoxPixelCount > 0) {
       const minTemporalPixels = Math.min(3, Math.max(2, Math.floor(pixelCount * 0.00008)));
-      const is2D = width * height === pixelCount && height > 1;
       let temporalActiveCount = 0;
 
-      if (is2D) {
+      if (is2DFrame) {
         const padMinX = Math.max(0, minX - 2);
         const padMaxX = Math.min(width - 1, maxX + 2);
         const padMinY = Math.max(0, minY - 2);
@@ -434,7 +576,7 @@ export class WebMotionDetector {
       hasTemporalMotion = temporalActiveCount >= minTemporalPixels;
     }
 
-    if (objectPixelCount > 0 && !hasTemporalMotion) {
+    if (activeBoxPixelCount > 0 && !hasTemporalMotion) {
       this.staticObjectFramesCount++;
     } else {
       this.staticObjectFramesCount = 0;
@@ -449,9 +591,9 @@ export class WebMotionDetector {
     }
 
     let boundingBox: MotionBoundingBox | null = null;
-    if (objectPixelCount > 0 && hasTemporalMotion) {
-      const centroidX = Math.max(0, Math.min(1, sumX / objectPixelCount / Math.max(1, width)));
-      const centroidY = Math.max(0, Math.min(1, sumY / objectPixelCount / Math.max(1, height)));
+    if (activeBoxPixelCount > 0 && hasTemporalMotion) {
+      const centroidX = Math.max(0, Math.min(1, sumX / activeBoxPixelCount / Math.max(1, width)));
+      const centroidY = Math.max(0, Math.min(1, sumY / activeBoxPixelCount / Math.max(1, height)));
       const resolvedZone = resolveZoneWithHysteresis(
         centroidX,
         centroidY,
@@ -479,7 +621,10 @@ export class WebMotionDetector {
       };
     }
 
-    const changedAreaPercent = hasTemporalMotion ? (objectPixelCount / pixelCount) * 100 : 0;
+    const pixelAreaPercent = (objectPixelCount / pixelCount) * 100;
+    const changedAreaPercent = hasTemporalMotion
+      ? Math.max(pixelAreaPercent, histMetric.totalChangedPercent)
+      : 0;
 
     const cooldownMs = cooldownSeconds * 1000;
     const elapsed = nowMs - this.lastTriggeredMs;

@@ -19,7 +19,7 @@ export default function App() {
 
   const [settings, setSettings] = useState<EmulatorSettings>({
     cameraLabel: 'Front Hallway',
-    sensitivityPercent: 0.6,
+    sensitivityPercent: 0.4,
     cooldownSeconds: 15,
     exitDelayEnabled: true,
     exitDelaySeconds: 15,

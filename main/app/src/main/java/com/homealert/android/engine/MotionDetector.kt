@@ -14,14 +14,14 @@ import kotlin.math.abs
  *    paired with 2-frame debounce, 4/6-Zone dual-line hysteresis guardbands, and configurable cooldown.
  */
 class MotionDetector(
-    private val minFrameIntervalMs: Long = 160L, // ~6 FPS catches quick finger/hand waves cleanly
-    private val requiredConsecutiveFrames: Int = 2,
+    private val minFrameIntervalMs: Long = 100L, // ~10 FPS catches quick finger/hand waves reliably
+    private val requiredConsecutiveFrames: Int = 1,
     private val globalShiftDominanceRatio: Float = 0.88f,
     private val globalShiftMinMeanDelta: Float = 18.0f,
     private val halfGuardband: Float = 0.03f // ~6% wide dual-line border guardband
 ) {
     data class Config(
-        val sensitivityAreaPercent: Float = 0.6f,
+        val sensitivityAreaPercent: Float = 0.4f,
         val pixelLumaDeltaThreshold: Int = 9,
         val cooldownSeconds: Int = 20,
         val requireRegionCrossing: Boolean = false,
@@ -42,6 +42,12 @@ class MotionDetector(
         val maxY: Int,
         val sumX: Long,
         val sumY: Long
+    )
+
+    private data class QuadrantHistogramMetric(
+        val totalChangedPercent: Float,
+        val dominantZoneIndex: Int,
+        val dominantZoneShiftFraction: Float
     )
 
     sealed class AnalysisResult {
@@ -287,16 +293,82 @@ class MotionDetector(
             }
         }
 
+        // 4.2 Per-Quadrant Soft 32-Bin Brightness Histogram Change (immune to fragmentation)
+        val histMetric = computeQuadrantHistogramMetric(
+            lumaSamples = lumaSamples,
+            bg = bg,
+            illuminationBias = illuminationBias,
+            width = width,
+            height = height,
+            totalPixels = totalPixels,
+            layout = config.zoneLayout
+        )
+
+        var activeBoxPixelCount = objectPixelCount
+        val is2DFrame = width * height == totalPixels && height > 1
+        if (activeBoxPixelCount == 0 && histMetric.totalChangedPercent >= config.sensitivityAreaPercent) {
+            val cols = config.zoneLayout.cols
+            val rows = config.zoneLayout.rows
+            val dCol = histMetric.dominantZoneIndex % cols
+            val dRow = histMetric.dominantZoneIndex / cols
+            val zMinX = (dCol * width) / cols
+            val zMaxX = (((dCol + 1) * width) / cols - 1).coerceAtLeast(zMinX)
+            val zMinY = if (is2DFrame) (dRow * height) / rows else 0
+            val zMaxY = if (is2DFrame) (((dRow + 1) * height) / rows - 1).coerceAtLeast(zMinY) else 0
+
+            val softThreshold = (deltaThreshold * 0.65f).coerceAtLeast(5f)
+            var softCount = 0
+            var sMinX = width
+            var sMinY = height
+            var sMaxX = -1
+            var sMaxY = -1
+            var sSumX = 0L
+            var sSumY = 0L
+
+            for (y in zMinY..zMaxY) {
+                val rowBase = y * width
+                for (x in zMinX..zMaxX) {
+                    val idx = rowBase + x
+                    if (idx < totalPixels && abs(rawBgDiff[idx] - illuminationBias) >= softThreshold) {
+                        softCount++
+                        if (x < sMinX) sMinX = x
+                        if (x > sMaxX) sMaxX = x
+                        if (y < sMinY) sMinY = y
+                        if (y > sMaxY) sMaxY = y
+                        sSumX += x
+                        sSumY += y
+                    }
+                }
+            }
+
+            if (softCount > 0) {
+                activeBoxPixelCount = softCount
+                minX = sMinX
+                minY = sMinY
+                maxX = sMaxX
+                maxY = sMaxY
+                sumX = sSumX
+                sumY = sSumY
+            } else {
+                activeBoxPixelCount = 1
+                minX = zMinX
+                minY = zMinY
+                maxX = zMaxX
+                maxY = zMaxY
+                sumX = ((zMinX + zMaxX) / 2).toLong()
+                sumY = ((zMinY + zMaxY) / 2).toLong()
+            }
+        }
+
         // 4.5 Temporal Frame-to-Frame Motion Verification:
         // Reject stationary objects (|cur - prev| == 0) left behind by baseline offsets or settling scenes,
         // while keeping soft/blurred edges of moving fingers, hands, and bodies responsive.
         val temporalThreshold = maxOf(3, (deltaThreshold * 0.25f).toInt())
-        val hasTemporalMotion = if (objectPixelCount > 0) {
+        val hasTemporalMotion = if (activeBoxPixelCount > 0) {
             val minTemporalPixels = (totalPixels * 0.00008f).toInt().coerceIn(2, 3)
-            val is2D = width * height == totalPixels && height > 1
             var temporalActiveCount = 0
 
-            if (is2D) {
+            if (is2DFrame) {
                 val padMinX = (minX - 2).coerceAtLeast(0)
                 val padMaxX = (maxX + 2).coerceAtMost(width - 1)
                 val padMinY = (minY - 2).coerceAtLeast(0)
@@ -355,7 +427,7 @@ class MotionDetector(
             false
         }
 
-        if (objectPixelCount > 0 && !hasTemporalMotion) {
+        if (activeBoxPixelCount > 0 && !hasTemporalMotion) {
             staticObjectFramesCount++
         } else {
             staticObjectFramesCount = 0
@@ -368,10 +440,10 @@ class MotionDetector(
             lastOriginZoneSeenMs = 0L
         }
 
-        val boundingBox = if (objectPixelCount > 0 && hasTemporalMotion) {
-            val cx = ((sumX.toFloat() / objectPixelCount.toFloat()) / width.toFloat().coerceAtLeast(1f))
+        val boundingBox = if (activeBoxPixelCount > 0 && hasTemporalMotion) {
+            val cx = ((sumX.toFloat() / activeBoxPixelCount.toFloat()) / width.toFloat().coerceAtLeast(1f))
                 .coerceIn(0f, 1f)
-            val cy = ((sumY.toFloat() / objectPixelCount.toFloat()) / height.toFloat().coerceAtLeast(1f))
+            val cy = ((sumY.toFloat() / activeBoxPixelCount.toFloat()) / height.toFloat().coerceAtLeast(1f))
                 .coerceIn(0f, 1f)
 
             val resolvedZone = resolveZoneWithHysteresis(cx, cy, config.zoneLayout, halfGuardband)
@@ -398,8 +470,9 @@ class MotionDetector(
             null
         }
 
+        val pixelAreaPercent = (objectPixelCount.toFloat() / totalPixels.toFloat()) * 100f
         val changedPercent = if (hasTemporalMotion) {
-            (objectPixelCount.toFloat() / totalPixels.toFloat()) * 100f
+            maxOf(pixelAreaPercent, histMetric.totalChangedPercent)
         } else {
             0f
         }
@@ -478,6 +551,76 @@ class MotionDetector(
             consecutiveFrames = consecutiveMotionCount,
             cooldownRemainingSeconds = cooldownRemaining,
             boundingBox = boundingBox
+        )
+    }
+
+    private fun computeQuadrantHistogramMetric(
+        lumaSamples: ByteArray,
+        bg: FloatArray,
+        illuminationBias: Float,
+        width: Int,
+        height: Int,
+        totalPixels: Int,
+        layout: ZoneLayout
+    ): QuadrantHistogramMetric {
+        val cols = layout.cols
+        val rows = layout.rows
+        val zoneCount = cols * rows
+        val bins = 32
+        val curHist = FloatArray(zoneCount * bins)
+        val bgHist = FloatArray(zoneCount * bins)
+        val zoneCounts = IntArray(zoneCount)
+        val is2D = width * height == totalPixels && height > 1
+
+        for (i in 0 until totalPixels) {
+            val x = i % width
+            val y = if (is2D) i / width else 0
+            val colIdx = ((x * cols) / width).coerceIn(0, cols - 1)
+            val rowIdx = if (is2D) ((y * rows) / height).coerceIn(0, rows - 1) else 0
+            val z = rowIdx * cols + colIdx
+            val zBase = z * bins
+            zoneCounts[z]++
+
+            val curAdj = ((lumaSamples[i].toInt() and 0xFF).toFloat() - illuminationBias).coerceIn(0f, 255f)
+            val cPos = ((curAdj - 4f) / 8f).coerceIn(0f, 30.9999f)
+            val cBin = cPos.toInt()
+            val cFrac = cPos - cBin
+            curHist[zBase + cBin] += (1f - cFrac)
+            curHist[zBase + cBin + 1] += cFrac
+
+            val bgVal = bg[i].coerceIn(0f, 255f)
+            val bPos = ((bgVal - 4f) / 8f).coerceIn(0f, 30.9999f)
+            val bBin = bPos.toInt()
+            val bFrac = bPos - bBin
+            bgHist[zBase + bBin] += (1f - bFrac)
+            bgHist[zBase + bBin + 1] += bFrac
+        }
+
+        var weightedTotalPercent = 0f
+        var dominantIdx = 0
+        var dominantShift = 0f
+
+        for (z in 0 until zoneCount) {
+            val count = zoneCounts[z]
+            if (count <= 0) continue
+            val zBase = z * bins
+            var l1 = 0f
+            for (b in 0 until bins) {
+                l1 += abs(curHist[zBase + b] - bgHist[zBase + b])
+            }
+            val rawShift = (0.5f * l1 / count.toFloat()).coerceIn(0f, 1f)
+            val effectiveShift = (rawShift - 0.008f).coerceAtLeast(0f)
+            weightedTotalPercent += (count.toFloat() / totalPixels.toFloat()) * effectiveShift * 100f
+            if (effectiveShift > dominantShift) {
+                dominantShift = effectiveShift
+                dominantIdx = z
+            }
+        }
+
+        return QuadrantHistogramMetric(
+            totalChangedPercent = weightedTotalPercent,
+            dominantZoneIndex = dominantIdx,
+            dominantZoneShiftFraction = dominantShift
         )
     }
 
