@@ -7,14 +7,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -74,6 +77,7 @@ fun MonitorScreen(
     exitDelayRemaining: Int,
     telemetry: MotionTelemetry,
     networkHealth: NetworkHealthState,
+    snapshotCount: Int = 0,
     hasCameraPermission: Boolean,
     onRequestPermissions: () -> Unit,
     onBindCamera: (androidx.lifecycle.LifecycleOwner, PreviewView?, Boolean) -> Unit,
@@ -101,63 +105,196 @@ fun MonitorScreen(
         onDispose { }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Network & Failover Status Badge Row
-        val statusColor = when {
-            networkHealth.wifiValidated -> ArmedEmerald
-            networkHealth.cellularAvailable -> FailoverAmber
-            else -> AlertCrimson
-        }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isHorizontal = maxWidth > maxHeight
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardContainer)
-                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        if (isHorizontal) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Default.Wifi, contentDescription = null, tint = statusColor)
-                Column {
-                    Text(
-                        text = networkHealth.activeTierDescription,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
+                // Left Pane: Wide Horizontal 4:3 Camera Monitor + Network Status
+                Column(
+                    modifier = Modifier
+                        .weight(0.56f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CameraMonitorViewport(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        targetAspectRatio = 4f / 3f,
+                        previewView = previewView,
+                        settings = settings,
+                        monitoringState = monitoringState,
+                        exitDelayRemaining = exitDelayRemaining,
+                        telemetry = telemetry,
+                        snapshotCount = snapshotCount,
+                        hasCameraPermission = hasCameraPermission,
+                        onRequestPermissions = onRequestPermissions
                     )
-                    Text(
-                        text = "${settings.networkMode.label} • ${settings.alertChannel.label}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    NetworkStatusBadge(
+                        settings = settings,
+                        networkHealth = networkHealth,
+                        compact = true
                     )
                 }
+
+                // Right Pane: Start Monitoring Action Pinned at Top + Scrollable Detection Controls
+                Column(
+                    modifier = Modifier
+                        .weight(0.44f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MonitoringActionRow(
+                        monitoringState = monitoringState,
+                        exitDelayRemaining = exitDelayRemaining,
+                        hasCameraPermission = hasCameraPermission,
+                        onToggleMonitoring = onToggleMonitoring,
+                        onActivateStealth = onActivateStealth
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        DetectionControlsCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NetworkStatusBadge(
+                    settings = settings,
+                    networkHealth = networkHealth,
+                    compact = false
+                )
+
+                CameraMonitorViewport(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    targetAspectRatio = 3f / 4f,
+                    previewView = previewView,
+                    settings = settings,
+                    monitoringState = monitoringState,
+                    exitDelayRemaining = exitDelayRemaining,
+                    telemetry = telemetry,
+                    snapshotCount = snapshotCount,
+                    hasCameraPermission = hasCameraPermission,
+                    onRequestPermissions = onRequestPermissions
+                )
+
+                MonitoringActionRow(
+                    monitoringState = monitoringState,
+                    exitDelayRemaining = exitDelayRemaining,
+                    hasCameraPermission = hasCameraPermission,
+                    onToggleMonitoring = onToggleMonitoring,
+                    onActivateStealth = onActivateStealth
+                )
+
+                DetectionControlsCard(
+                    settings = settings,
+                    onUpdateSettings = onUpdateSettings
+                )
             }
         }
+    }
+}
 
-        // CameraX Live Preview Viewport (3:4 inner frame matches portrait sensor FOV)
-        Box(
+@Composable
+private fun NetworkStatusBadge(
+    settings: AppSettings,
+    networkHealth: NetworkHealthState,
+    compact: Boolean
+) {
+    val statusColor = when {
+        networkHealth.wifiValidated -> ArmedEmerald
+        networkHealth.cellularAvailable -> FailoverAmber
+        else -> AlertCrimson
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardContainer)
+            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = if (compact) 7.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Default.Wifi, contentDescription = null, tint = statusColor)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = networkHealth.activeTierDescription,
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${settings.networkMode.label} • ${settings.alertChannel.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraMonitorViewport(
+    modifier: Modifier,
+    targetAspectRatio: Float,
+    previewView: PreviewView,
+    settings: AppSettings,
+    monitoringState: MonitoringState,
+    exitDelayRemaining: Int,
+    telemetry: MotionTelemetry,
+    snapshotCount: Int,
+    hasCameraPermission: Boolean,
+    onRequestPermissions: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.Black)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
+                .fillMaxSize()
+                .padding(bottom = 26.dp),
             contentAlignment = Alignment.Center
         ) {
+            val fitWidth = if (maxWidth < maxHeight * targetAspectRatio) {
+                maxWidth
+            } else {
+                maxHeight * targetAspectRatio
+            }
+            val fitHeight = fitWidth / targetAspectRatio
+
             Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.72f)
-                    .aspectRatio(3f / 4f),
+                modifier = Modifier.size(width = fitWidth, height = fitHeight),
                 contentAlignment = Alignment.Center
             ) {
                 if (hasCameraPermission) {
@@ -175,7 +312,6 @@ fun MonitorScreen(
                     }
                 }
 
-                // Exit Delay Countdown Overlay
                 if (monitoringState == MonitoringState.EXIT_DELAY) {
                     Box(
                         modifier = Modifier
@@ -199,7 +335,6 @@ fun MonitorScreen(
                     }
                 }
 
-                // Green Dual-Line Zone Overlay & Live Bounding Box (visible during Setup AND Armed)
                 if (hasCameraPermission && monitoringState != MonitoringState.EXIT_DELAY) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val halfBand = 0.03f
@@ -207,7 +342,6 @@ fun MonitorScreen(
                         val bandFill = Color(0xFF22C55E).copy(alpha = 0.09f)
                         val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
 
-                        // Vertical dual-line hysteresis borders
                         for (k in 1 until settings.zoneLayout.cols) {
                             val center = k.toFloat() / settings.zoneLayout.cols.toFloat()
                             val x1 = (center - halfBand) * size.width
@@ -233,7 +367,6 @@ fun MonitorScreen(
                             )
                         }
 
-                        // Horizontal dual-line hysteresis border
                         for (r in 1 until settings.zoneLayout.rows) {
                             val center = r.toFloat() / settings.zoneLayout.rows.toFloat()
                             val y1 = (center - halfBand) * size.height
@@ -259,7 +392,6 @@ fun MonitorScreen(
                             )
                         }
 
-                        // Live motion bounding box (Setup calibration + Armed)
                         telemetry.boundingBox?.let { box ->
                             val boxColor = when {
                                 box.crossedFromLabel != null -> Color(0xFF22C55E)
@@ -286,318 +418,329 @@ fun MonitorScreen(
                     }
                 }
             }
-
-            if (hasCameraPermission && monitoringState != MonitoringState.EXIT_DELAY) {
-
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val deltaText = String.format(Locale.US, "%.1f%%", telemetry.changedAreaPercent)
-                    val zoneInfo = telemetry.boundingBox?.let { box ->
-                        if (box.crossedFromLabel != null) {
-                            "${box.crossedFromLabel}→${box.zoneLabel}"
-                        } else {
-                            box.zoneLabel
-                        }
-                    } ?: "Ready"
-                    val modeTag = if (monitoringState == MonitoringState.ARMED) {
-                        if (settings.requireRegionCrossing) "ARMED [Cross]" else "ARMED"
-                    } else {
-                        "PREVIEW (Tap Start)"
-                    }
-                    Text(
-                        text = if (telemetry.globalExposureSuppressed) {
-                            "$modeTag • Exposure Shift Filtered"
-                        } else {
-                            "$modeTag • Motion: $deltaText • $zoneInfo"
-                        },
-                        color = when {
-                            telemetry.globalExposureSuppressed -> FailoverAmber
-                            monitoringState == MonitoringState.ARMED -> ArmedEmerald
-                            else -> Color(0xFF38BDF8)
-                        },
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    Text(
-                        text = when {
-                            monitoringState == MonitoringState.ARMED && telemetry.cooldownRemainingSeconds > 0 ->
-                                "Cooldown ${telemetry.cooldownRemainingSeconds}s"
-                            telemetry.lastAnalysisFps > 0f ->
-                                "${settings.zoneLayout.label} • ${telemetry.lastAnalysisFps.roundToInt()} fps"
-                            else -> "${settings.zoneLayout.label} • waiting camera"
-                        },
-                        color = Color.LightGray,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
         }
 
-        // Camera Label & Detection Controls
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardContainer),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedTextField(
-                    value = settings.cameraLabel,
-                    onValueChange = { label -> onUpdateSettings { it.copy(cameraLabel = label) } },
-                    label = { Text("Camera / Location Label") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Sensitivity Slider
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Sensitivity Threshold", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = String.format(Locale.US, "%.1f%% area", settings.sensitivityPercent),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Slider(
-                        value = settings.sensitivityPercent.coerceIn(0.1f, 15.0f),
-                        onValueChange = { value ->
-                            onUpdateSettings { it.copy(sensitivityPercent = (value * 10f).roundToInt() / 10f) }
-                        },
-                        valueRange = 0.1f..15.0f
-                    )
-                }
-
-                // Cooldown Timer Slider
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Snapshot Cooldown Timer", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${settings.cooldownSeconds}s",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Slider(
-                        value = settings.cooldownSeconds.toFloat(),
-                        onValueChange = { value ->
-                            onUpdateSettings { it.copy(cooldownSeconds = value.roundToInt()) }
-                        },
-                        valueRange = 5f..120f
-                    )
-                }
-
-                // Exit Delay Toggle (default 15s)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Exit Delay Countdown (${settings.exitDelaySeconds}s)", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Grace period after tapping Arm before motion triggers alerts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = settings.exitDelayEnabled,
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(exitDelayEnabled = enabled) }
-                        }
-                    )
-                }
-
-                // Stealth / Blackout Auto-Activate Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Stealth / Blackout Mode", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Pure #000000 OLED screen + 0.01f brightness after arming",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = settings.stealthAutoActivate,
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(stealthAutoActivate = enabled) }
-                        }
-                    )
-                }
-
-                // Region-Crossing Bounding Box Filter
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Require Region Crossing", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Trigger when bounding box crosses both parallel lines of any border",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = settings.requireRegionCrossing,
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(requireRegionCrossing = enabled) }
-                        }
-                    )
-                }
-
-                // Zone Layout Selector (4 Zones 2x2 vs 6 Zones 3x2)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Zone Grid Layout", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Dual-line hysteresis borders",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = settings.zoneLayout == ZoneLayout.FOUR_ZONES,
-                            onClick = {
-                                onUpdateSettings { it.copy(zoneLayout = ZoneLayout.FOUR_ZONES) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                        ) { Text("4 (2×2)") }
-                        SegmentedButton(
-                            selected = settings.zoneLayout == ZoneLayout.SIX_ZONES,
-                            onClick = {
-                                onUpdateSettings { it.copy(zoneLayout = ZoneLayout.SIX_ZONES) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                        ) { Text("6 (3×2)") }
-                    }
-                }
-
-                // Flash Selector (Yes / No)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Camera Flash", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Fire rear LED flash on capture",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = settings.deterrentFlashEnabled,
-                            onClick = { onUpdateSettings { it.copy(deterrentFlashEnabled = true) } },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                        ) { Text("Yes") }
-                        SegmentedButton(
-                            selected = !settings.deterrentFlashEnabled,
-                            onClick = { onUpdateSettings { it.copy(deterrentFlashEnabled = false) } },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                        ) { Text("No") }
-                    }
-                }
-
-                // Shutter Click Selector (Yes / No)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Shutter Click", fontWeight = FontWeight.Medium)
-                        Text(
-                            "Play audible shutter click on capture",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = settings.deterrentShutterSoundEnabled,
-                            onClick = {
-                                onUpdateSettings { it.copy(deterrentShutterSoundEnabled = true) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                        ) { Text("Yes") }
-                        SegmentedButton(
-                            selected = !settings.deterrentShutterSoundEnabled,
-                            onClick = {
-                                onUpdateSettings { it.copy(deterrentShutterSoundEnabled = false) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                        ) { Text("No") }
-                    }
-                }
-            }
-        }
-
-        // Action Row: Arm/Disarm + Instant Stealth Blackout
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val isMonitoring = monitoringState != MonitoringState.IDLE
-            Button(
-                onClick = onToggleMonitoring,
-                enabled = hasCameraPermission,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isMonitoring) AlertCrimson else ArmedEmerald,
-                    contentColor = Color.White
-                ),
+        if (hasCameraPermission && monitoringState != MonitoringState.EXIT_DELAY) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp),
-                shape = RoundedCornerShape(14.dp)
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = if (isMonitoring) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = null
+                val deltaText = String.format(Locale.US, "%.1f%%", telemetry.changedAreaPercent)
+                val zoneInfo = telemetry.boundingBox?.let { box ->
+                    if (box.crossedFromLabel != null) {
+                        "${box.crossedFromLabel}→${box.zoneLabel}"
+                    } else {
+                        box.zoneLabel
+                    }
+                } ?: "Ready"
+                val modeTag = if (monitoringState == MonitoringState.ARMED) {
+                    if (settings.requireRegionCrossing) "ARMED [Cross]" else "ARMED"
+                } else {
+                    "PREVIEW (Tap Start)"
+                }
+                Text(
+                    text = if (telemetry.globalExposureSuppressed) {
+                        "$modeTag • Exposure Shift Filtered"
+                    } else {
+                        "$modeTag • Motion: $deltaText • $zoneInfo"
+                    },
+                    color = when {
+                        telemetry.globalExposureSuppressed -> FailoverAmber
+                        monitoringState == MonitoringState.ARMED -> ArmedEmerald
+                        else -> Color(0xFF38BDF8)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = when (monitoringState) {
-                        MonitoringState.IDLE -> "Start Monitoring"
-                        MonitoringState.EXIT_DELAY -> "Cancel Arming (${exitDelayRemaining}s)"
-                        MonitoringState.ARMED -> "Stop Monitoring"
+                    text = when {
+                        monitoringState == MonitoringState.ARMED && telemetry.cooldownRemainingSeconds > 0 ->
+                            "Cooldown ${telemetry.cooldownRemainingSeconds}s • $snapshotCount saved"
+                        telemetry.lastAnalysisFps > 0f ->
+                            "${telemetry.lastAnalysisFps.roundToInt()} fps • $snapshotCount saved"
+                        else -> "Waiting camera • $snapshotCount saved"
                     },
-                    fontWeight = FontWeight.SemiBold
+                    color = Color.LightGray,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitoringActionRow(
+    monitoringState: MonitoringState,
+    exitDelayRemaining: Int,
+    hasCameraPermission: Boolean,
+    onToggleMonitoring: () -> Unit,
+    onActivateStealth: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val isMonitoring = monitoringState != MonitoringState.IDLE
+        Button(
+            onClick = onToggleMonitoring,
+            enabled = hasCameraPermission,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isMonitoring) AlertCrimson else ArmedEmerald,
+                contentColor = Color.White
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Icon(
+                imageVector = if (isMonitoring) Icons.Default.Stop else Icons.Default.PlayArrow,
+                contentDescription = null
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = when (monitoringState) {
+                    MonitoringState.IDLE -> "Start Monitoring"
+                    MonitoringState.EXIT_DELAY -> "Cancel Arming (${exitDelayRemaining}s)"
+                    MonitoringState.ARMED -> "Stop Monitoring"
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = onActivateStealth,
+            modifier = Modifier.height(48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Icon(Icons.Default.DarkMode, contentDescription = "Blackout")
+        }
+    }
+}
+
+@Composable
+private fun DetectionControlsCard(
+    settings: AppSettings,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardContainer),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = settings.cameraLabel,
+                onValueChange = { label -> onUpdateSettings { it.copy(cameraLabel = label) } },
+                label = { Text("Camera / Location Label") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Sensitivity Threshold", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = String.format(Locale.US, "%.1f%% area", settings.sensitivityPercent),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Slider(
+                    value = settings.sensitivityPercent.coerceIn(0.1f, 15.0f),
+                    onValueChange = { value ->
+                        onUpdateSettings { it.copy(sensitivityPercent = (value * 10f).roundToInt() / 10f) }
+                    },
+                    valueRange = 0.1f..15.0f
                 )
             }
 
-            OutlinedButton(
-                onClick = onActivateStealth,
-                modifier = Modifier.height(54.dp),
-                shape = RoundedCornerShape(14.dp)
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Snapshot Cooldown Timer", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "${settings.cooldownSeconds}s",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Slider(
+                    value = settings.cooldownSeconds.toFloat(),
+                    onValueChange = { value ->
+                        onUpdateSettings { it.copy(cooldownSeconds = value.roundToInt()) }
+                    },
+                    valueRange = 5f..120f
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.DarkMode, contentDescription = "Blackout")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Exit Delay Countdown (${settings.exitDelaySeconds}s)", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Grace period after tapping Start before motion triggers alerts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.exitDelayEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(exitDelayEnabled = enabled) }
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Stealth / Blackout Mode", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Pure #000000 OLED screen + 0.01f brightness after arming",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.stealthAutoActivate,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(stealthAutoActivate = enabled) }
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Require Region Crossing", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Trigger when bounding box crosses both parallel lines of any border",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.requireRegionCrossing,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(requireRegionCrossing = enabled) }
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Zone Grid Layout", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Dual-line hysteresis borders",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                SingleChoiceSegmentedButtonRow {
+                    SegmentedButton(
+                        selected = settings.zoneLayout == ZoneLayout.FOUR_ZONES,
+                        onClick = {
+                            onUpdateSettings { it.copy(zoneLayout = ZoneLayout.FOUR_ZONES) }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    ) { Text("4 (2×2)") }
+                    SegmentedButton(
+                        selected = settings.zoneLayout == ZoneLayout.SIX_ZONES,
+                        onClick = {
+                            onUpdateSettings { it.copy(zoneLayout = ZoneLayout.SIX_ZONES) }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) { Text("6 (3×2)") }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Camera Flash", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Fire rear LED flash on capture",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                SingleChoiceSegmentedButtonRow {
+                    SegmentedButton(
+                        selected = settings.deterrentFlashEnabled,
+                        onClick = { onUpdateSettings { it.copy(deterrentFlashEnabled = true) } },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    ) { Text("Yes") }
+                    SegmentedButton(
+                        selected = !settings.deterrentFlashEnabled,
+                        onClick = { onUpdateSettings { it.copy(deterrentFlashEnabled = false) } },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) { Text("No") }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Shutter Click", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Play audible shutter click on capture",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                SingleChoiceSegmentedButtonRow {
+                    SegmentedButton(
+                        selected = settings.deterrentShutterSoundEnabled,
+                        onClick = {
+                            onUpdateSettings { it.copy(deterrentShutterSoundEnabled = true) }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    ) { Text("Yes") }
+                    SegmentedButton(
+                        selected = !settings.deterrentShutterSoundEnabled,
+                        onClick = {
+                            onUpdateSettings { it.copy(deterrentShutterSoundEnabled = false) }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) { Text("No") }
+                }
             }
         }
     }
