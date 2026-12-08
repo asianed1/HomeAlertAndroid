@@ -244,9 +244,9 @@ class MediaStoreRepository(
     }
 
     sealed interface DeleteResult {
-        data object Deleted : DeleteResult()
-        data class RequiresConsent(val intentSender: android.content.IntentSender) : DeleteResult()
-        data class Failed(val reason: String) : DeleteResult()
+        data object Deleted : DeleteResult
+        data class RequiresConsent(val intentSender: android.content.IntentSender) : DeleteResult
+        data class Failed(val reason: String) : DeleteResult
     }
 
     suspend fun deleteSnapshot(entry: SnapshotEntry): DeleteResult = withContext(Dispatchers.IO) {
