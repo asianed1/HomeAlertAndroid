@@ -542,22 +542,26 @@ export class WebMotionDetector {
           for (let x = padMinX; x <= padMaxX; x++) {
             const idx = rowBase + x;
             if (Math.abs(curLuma[idx] - this.prevLuma[idx]) >= temporalThreshold) {
-              let hasNeighbor = false;
-              const nyMin = Math.max(0, y - 1);
-              const nyMax = Math.min(height - 1, y + 1);
-              const nxMin = Math.max(0, x - 1);
-              const nxMax = Math.min(width - 1, x + 1);
-              for (let ny = nyMin; ny <= nyMax && !hasNeighbor; ny++) {
-                const nRow = ny * width;
-                for (let nx = nxMin; nx <= nxMax; nx++) {
-                  const nIdx = nRow + nx;
-                  if (nIdx !== idx && Math.abs(curLuma[nIdx] - this.prevLuma[nIdx]) >= temporalThreshold) {
-                    hasNeighbor = true;
-                    break;
+              if (objectPixelCount === 0) {
+                temporalActiveCount++;
+              } else {
+                let hasNeighbor = false;
+                const nyMin = Math.max(0, y - 1);
+                const nyMax = Math.min(height - 1, y + 1);
+                const nxMin = Math.max(0, x - 1);
+                const nxMax = Math.min(width - 1, x + 1);
+                for (let ny = nyMin; ny <= nyMax && !hasNeighbor; ny++) {
+                  const nRow = ny * width;
+                  for (let nx = nxMin; nx <= nxMax; nx++) {
+                    const nIdx = nRow + nx;
+                    if (nIdx !== idx && Math.abs(curLuma[nIdx] - this.prevLuma[nIdx]) >= temporalThreshold) {
+                      hasNeighbor = true;
+                      break;
+                    }
                   }
                 }
+                if (hasNeighbor) temporalActiveCount++;
               }
-              if (hasNeighbor) temporalActiveCount++;
             }
           }
         }

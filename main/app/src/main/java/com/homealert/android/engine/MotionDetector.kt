@@ -381,26 +381,30 @@ class MotionDetector(
                         val curVal = lumaSamples[idx].toInt() and 0xFF
                         val oldVal = prev[idx].toInt() and 0xFF
                         if (abs(curVal - oldVal) >= temporalThreshold) {
-                            var hasNeighbor = false
-                            val nyMin = (y - 1).coerceAtLeast(0)
-                            val nyMax = (y + 1).coerceAtMost(height - 1)
-                            val nxMin = (x - 1).coerceAtLeast(0)
-                            val nxMax = (x + 1).coerceAtMost(width - 1)
-                            neighborLoop@ for (ny in nyMin..nyMax) {
-                                val nRow = ny * width
-                                for (nx in nxMin..nxMax) {
-                                    val nIdx = nRow + nx
-                                    if (nIdx != idx) {
-                                        val nCur = lumaSamples[nIdx].toInt() and 0xFF
-                                        val nOld = prev[nIdx].toInt() and 0xFF
-                                        if (abs(nCur - nOld) >= temporalThreshold) {
-                                            hasNeighbor = true
-                                            break@neighborLoop
+                            if (objectPixelCount == 0) {
+                                temporalActiveCount++
+                            } else {
+                                var hasNeighbor = false
+                                val nyMin = (y - 1).coerceAtLeast(0)
+                                val nyMax = (y + 1).coerceAtMost(height - 1)
+                                val nxMin = (x - 1).coerceAtLeast(0)
+                                val nxMax = (x + 1).coerceAtMost(width - 1)
+                                neighborLoop@ for (ny in nyMin..nyMax) {
+                                    val nRow = ny * width
+                                    for (nx in nxMin..nxMax) {
+                                        val nIdx = nRow + nx
+                                        if (nIdx != idx) {
+                                            val nCur = lumaSamples[nIdx].toInt() and 0xFF
+                                            val nOld = prev[nIdx].toInt() and 0xFF
+                                            if (abs(nCur - nOld) >= temporalThreshold) {
+                                                hasNeighbor = true
+                                                break@neighborLoop
+                                            }
                                         }
                                     }
                                 }
+                                if (hasNeighbor) temporalActiveCount++
                             }
-                            if (hasNeighbor) temporalActiveCount++
                         }
                     }
                 }
@@ -505,7 +509,7 @@ class MotionDetector(
             consecutiveMotionCount = 0
             activeSequenceOriginLabel = null
             lastOriginZoneSeenMs = 0L
-        } else if (isSignificantMotion && boundingBox != null) {
+        } else if (isSignificantMotion) {
             val hadPriorZoneInWindow = activeSequenceOriginLabel != null
             if (!boundingBox.inGuardband) {
                 if (!hadPriorZoneInWindow) {
